@@ -19,6 +19,51 @@ The user approved continuing with the original Red Alert engine, limiting the ta
 - Linux case-compatibility aliases and cleaned temporary headers are under `/tmp/ra-local` and `/tmp/ra-case-headers`. If the clone still exists, keep using it; do not copy it or any build output into the game installation.
 - There are no custom gameplay changes yet.
 
+## Verified resume state
+
+- The isolated clone is at `/tmp/ra-engine-build`, based on EA commit `0dc09bb`.
+- Open Watcom 2 compiled `CODE/INFANTRY.CPP` successfully with no warnings or errors.
+- The result is `/tmp/INFANTRY.obj`, a 8086-format relocatable object.
+- The build used `-DLOCAL_SKIRMISH=1` and omitted video, network, audio, and Greenleaf dependencies.
+- Continue from a full-object/full-link build; do not treat the infantry object as proof of a runnable executable.
+
+## Core object checkpoint
+
+- Successfully compiled objects: `ABSTRACT.obj`, `COMBAT.obj`, `FOOT.obj`, `MISSION.obj`, `OBJECT.obj`, `RADIO.obj`, `VESSEL.obj`, and `INFANTRY.obj`.
+- Additional compatibility fixes cover local-skirmish dependency guards, legacy bool/const definitions, include self-sufficiency, and old-C++ scope declarations.
+- Remaining unit translations are blocked by Watcom 2 template/operator instantiation errors in `INT.H` and enum operators, not missing EA source files.
+- Do not add gameplay features until the complete object set and link stage are verified.
+
+## Full translation batch
+
+- Full EA source inventory: 277 C++ units.
+- Successfully translated: 156 units.
+- Failed translations: 121 units, primarily DOS/DirectX/DDE/network/video/audio legacy dependencies or local-skirmish stubs.
+- The core combat units compiled, including infantry, foot, techno, unit, building, vessel, aircraft, bullet, mission, object, radio, combat, and rules.
+- No runnable executable or successful full-engine link has been produced.
+- Continue only in `/tmp/ra-engine-build`; do not copy objects or source compatibility edits into the installed game.
+
+## Runtime unit checkpoint
+
+- Newly verified objects: `ANIM.obj`, `CELL.obj`, and `MAP.obj`.
+- `ANIM.CPP`, `CELL.CPP`, and `MAP.CPP` compile with no warnings or errors under `LOCAL_SKIRMISH=1`.
+- The remaining central units (`SCENARIO`, `HOUSE`, `DISPLAY`, `CONQUER`, `INIT`) are blocked mainly by the incomplete local-session stub and legacy WOL/DirectX dependencies.
+- No runnable executable or full link is present yet.
+
+## Central runtime checkpoint
+
+- Verified clean object translation: `ANIM.obj`, `CELL.obj`, `MAP.obj`, `SCENARIO.obj`, `HOUSE.obj`, and `DISPLAY.obj`.
+- `SCENARIO`, `HOUSE`, and `DISPLAY` required local-session compatibility stubs and old-C++ loop-scope fixes.
+- Central map/runtime units are now available as isolated objects.
+- Next: continue with `CONQUER/INIT` and then attempt a local executable link.
+
+## Entry-unit boundary
+
+- `CONQUER.CPP` and `INIT.CPP` remain uncompiled.
+- Remaining blockers are unavailable WOL/VQA/network/modem APIs plus incomplete local-session compatibility stubs.
+- Continuing with those stubs would risk inventing an unrelated runtime implementation instead of preserving the EA engine.
+- Do not attempt a full executable link until `CONQUER/INIT` are compile-verifiable and required libraries are real or deliberately replaced.
+
 ## Known blockers and next steps
 
 EA's archived README says the Win32 source does not fully compile and lists legacy DirectX 5/Media 5.1, Greenleaf GCL, and HMI/SOS dependencies. The original makefile also assumes Windows paths and case-insensitive filenames. Local-skirmish compatibility guards and Open Watcom-specific fixes have only been tested on the infantry translation unit.
@@ -27,3 +72,10 @@ EA's archived README says the Win32 source does not fully compile and lists lega
 2. Continue the local-only build in the clone: resolve remaining compatibility errors, omit unneeded network/video/audio dependencies, and adapt the build process without changing the original checkout.
 3. Build and test the complete engine before implementing the Jedi roll, projectile deflection, or slow effect.
 4. Keep the two existing Jedi rules edits in the game workspace intact.
+
+## Paused checkpoint
+
+- Work is paused at the user's request. No runnable custom engine, in-game test, or deflection/dodge implementation exists.
+- The isolated Red Alert build remains experimental; do not copy its compatibility edits or objects into the installed game.
+- The user is considering Red Alert 2 as a potentially easier modding base. This is only an option discussed, not a decision to migrate. An existing engine extension may avoid rebuilding the game engine, but true projectile deflection and reactive dodging would still need verified extension support or custom extension logic.
+- On resuming, first confirm the isolated build artifacts still exist. Then ask whether to resume the Red Alert build or investigate a Red Alert 2 extension-based prototype. Preserve the existing Skirmish INI edits and do not modify the game installation without direction.
