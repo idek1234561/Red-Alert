@@ -4,9 +4,9 @@
 
 This section describes the separate VanillaRA fork build used for the current crash and skirmish work. The older EA/Open Watcom experiment below is a different build and remains incomplete.
 
-- The `Red-Alert` repository was pushed to `main` at commit `dec2087`.
-- `VanillaRA-Windows-Test-New/` contains the built `vanillara.exe`, matching `SDL2.dll`, test `rules.ini`, and `vanilla-conquer-engine.patch`.
-- The patch contains the engine source changes relative to `TheAssemblyArmada/Vanilla-Conquer` base commit `9103a8e5aa9189ac222b74b5e439d0ae2c4fc39a`. The modified source checkout itself was at local commit `50f5ce8` in `/tmp/vanillara-mapfix`; that checkout is not in the `Red-Alert` repository.
+- The latest previously pushed `Red-Alert` commit was `dec2087`. The vendored engine source and this handoff update must be pushed for a fresh Codespace to receive them.
+- `VanillaRA-Engine/` now contains the complete modified Vanilla-Conquer source tree, based on upstream commit `9103a8e5aa9189ac222b74b5e439d0ae2c4fc39a` and incorporating local engine commit `50f5ce85e1aba7261194fd128b16e6dc8346e3f6`. See `VanillaRA-Engine/UPSTREAM.md` and preserve the included license and EA terms.
+- `VanillaRA-Windows-Test-New/` contains the built `vanillara.exe`, matching `SDL2.dll`, test `rules.ini`, and `vanilla-conquer-engine.patch`. The patch was regenerated from the modified source and verified to apply to a clean export of the pinned upstream commit.
 - The Windows cross-build succeeded with `cmake --build /tmp/vanillara-mapfix/build-mingw-sdl2-cross --target VanillaRA -j4`. The build directory, compiler/toolchain setup, and SDL2 development files were local to this Codespace; no reproducible Codespaces build configuration has been added yet.
 - Crash handling now writes `VanillaRA-crash.log` and protects `TechnoClass::Fire_At` from incomplete weapon data. `PillboxShot` and the custom `TurretAP` warhead are registered in the engine.
 - The latest Windows test exited normally but logged `TechnoClass::Anti_Armor` and `TechnoClass::Fire_At` diagnostics for `TurretGun`. The `TurretAP` registration was added afterward; that build still needs a Windows test.
@@ -16,7 +16,7 @@ This section describes the separate VanillaRA fork build used for the current cr
 ### Resume from this checkpoint
 
 1. Use the pushed `Red-Alert` repository and read this section first.
-2. Obtain the Vanilla-Conquer source at the base commit above, then apply `VanillaRA-Windows-Test-New/vanilla-conquer-engine.patch` to recreate the modified engine source.
+2. Continue from the already-patched source in `VanillaRA-Engine/`. To reproduce it from upstream, check out the pinned base commit and apply `VanillaRA-Windows-Test-New/vanilla-conquer-engine.patch`.
 3. Recreate the Windows cross-build environment; no devcontainer or setup script is currently committed.
 4. Test the latest executable on Windows with the user's licensed game assets and review any new `VanillaRA-crash.log`.
 5. Continue by tracing the built-in K9 melee path and designing a Jedi-specific close-range attack. Verify whether the Jedi sprite contains a usable swing animation before implementing a visible saber effect.
