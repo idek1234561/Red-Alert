@@ -1,0 +1,618 @@
+diff --git a/redalert/bbdata.cpp b/redalert/bbdata.cpp
+index 6f46896..bac696b 100644
+--- a/redalert/bbdata.cpp
++++ b/redalert/bbdata.cpp
+@@ -176,6 +176,8 @@ void BulletTypeClass::Init_Heap(void)
+     new BulletTypeClass("GPSSatellite"); //	BULLET_GPS_SATELLITE
+     new BulletTypeClass("NukeUp");       //	BULLET_NUKE_UP
+     new BulletTypeClass("NukeDown");     //	BULLET_NUKE_DOWN
++    new BulletTypeClass("TurretCannon"); //	BULLET_TURRET_CANNON
++    new BulletTypeClass("PillboxShot");  //	BULLET_PILLBOX_SHOT
+ }
+ 
+ /***********************************************************************************************
+diff --git a/redalert/defines.h b/redalert/defines.h
+index 303d255..a4e6747 100644
+--- a/redalert/defines.h
++++ b/redalert/defines.h
+@@ -1325,6 +1325,8 @@ typedef enum BulletType : char
+     BULLET_GPS_SATELLITE,
+     BULLET_NUKE_UP,
+     BULLET_NUKE_DOWN,
++    BULLET_TURRET_CANNON,
++    BULLET_PILLBOX_SHOT,
+ 
+     BULLET_COUNT,
+     BULLET_FIRST = 0
+@@ -2667,6 +2669,7 @@ typedef enum WarheadType : char
+ #ifdef FIXIT_CSII         //	checked - ajw 9/28/98
+     WARHEAD_MECHANICAL,   // repair weapon for vehicles
+ #endif
++    WARHEAD_TURRET_AP,    // Armor piercing warhead that does not damage walls.
+     WARHEAD_COUNT,
+     WARHEAD_FIRST = 0
+ } WarheadType;
+diff --git a/redalert/externs.h b/redalert/externs.h
+index 7ca9684..36eb806 100644
+--- a/redalert/externs.h
++++ b/redalert/externs.h
+@@ -434,6 +434,9 @@ void Do_Vortex(int x, int y, int frame);
+ extern int ReadyToQuit;          // Are we about to exit cleanly
+ extern bool InDebugger;          // Are we being run from a debugger
+ void Memory_Error_Handler(void); // Memory error handler function
++#ifdef _WIN32
++void VanillaRA_Log_Runtime_Diagnostic(char const* context, char const* item);
++#endif
+ #include "common/debugstring.h"
+ #define WWDebugString(x) DBG_LOG(x)
+ #ifndef REMASTER_BUILD
+diff --git a/redalert/house.cpp b/redalert/house.cpp
+index f1fd2c8..989c7e7 100644
+--- a/redalert/house.cpp
++++ b/redalert/house.cpp
+@@ -819,6 +819,15 @@ HouseStaticClass::HouseStaticClass(void)
+  *   10/23/1996 JLB : Hack to allow Tanya to both sides in multiplay.                          *
+  *   11/04/1996 JLB : Computer uses prerequisite record.                                       *
+  *=============================================================================================*/
++static bool Is_Infantry_Build_Limit_Reached(HouseClass const& house, ObjectTypeClass const* type)
++{
++    if (type->What_Am_I() != RTTI_INFANTRYTYPE)
++        return (false);
++
++    InfantryTypeClass const& infantry = (InfantryTypeClass const&)*type;
++    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) >= infantry.BuildLimit);
++}
++
+ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
+ {
+     assert(Houses.ID(this) == ID);
+@@ -831,6 +840,9 @@ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
+     if (((TechnoTypeClass const*)type)->Level == -1)
+         return (false);
+ 
++    if (Is_Infantry_Build_Limit_Reached(*this, type))
++        return (false);
++
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+     /*
+     ** If this is a CounterStrike II-only unit, and we're playing a multiplayer
+@@ -2531,6 +2543,12 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
+     FactoryClass* fptr;
+     TechnoTypeClass const* tech = Fetch_Techno_Type(type, id);
+ 
++    if (tech == NULL)
++        return (PROD_CANT);
++
++    if (Is_Infantry_Build_Limit_Reached(*this, tech))
++        return (PROD_CANT);
++
+     fptr = Fetch_Factory(type);
+ 
+     /*
+diff --git a/redalert/house.h b/redalert/house.h
+index 708451b..2fb35cc 100644
+--- a/redalert/house.h
++++ b/redalert/house.h
+@@ -997,7 +997,7 @@ public:
+             index -= UNIT_RA_COUNT;
+         return (UQuantity[index]);
+     }
+-    int QuantityI(int index)
++    int QuantityI(int index) const
+     {
+         if (index >= INFANTRY_RA_COUNT)
+             index -= INFANTRY_RA_COUNT;
+@@ -1018,7 +1018,7 @@ public:
+     {
+         return (UQuantity[index]);
+     }
+-    int QuantityI(int index)
++    int QuantityI(int index) const
+     {
+         return (IQuantity[index]);
+     }
+diff --git a/redalert/idata.cpp b/redalert/idata.cpp
+index 56fb431..4445fac 100644
+--- a/redalert/idata.cpp
++++ b/redalert/idata.cpp
+@@ -1064,6 +1064,7 @@ InfantryTypeClass::InfantryTypeClass(InfantryType type,
+     , IsDog(false)
+     , IsRemapOverride(is_remap_override)
+     , Type(type)
++    , BuildLimit(0)
+     , Pip(pip)
+     , DoControls(control)
+     , DoControlsVirtual(virtual_control)
+@@ -1467,6 +1468,7 @@ bool InfantryTypeClass::Read_INI(CCINIClass& ini)
+         IsCapture = ini.Get_Bool(Name(), "Infiltrate", IsCapture);
+         IsBomber = ini.Get_Bool(Name(), "C4", IsBomber);
+         IsDog = ini.Get_Bool(Name(), "IsCanine", IsDog);
++        BuildLimit = ini.Get_Int(Name(), "BuildLimit", BuildLimit);
+         if (IsBomber)
+             IsCapture = true;
+         if (IsDog)
+diff --git a/redalert/nulldlg.cpp b/redalert/nulldlg.cpp
+index 9455cdb..4cf46c7 100644
+--- a/redalert/nulldlg.cpp
++++ b/redalert/nulldlg.cpp
+@@ -1400,7 +1400,8 @@ int Com_Scenario_Dialog(bool skirmish)
+     int d_aiplayers_y = d_credits_y + d_credits_h;
+ 
+     int d_options_w = 106 * factor;
+-    int d_options_h = (5 * 6 * factor) + 4 * factor;
++    int option_rows = Session.Type == GAME_SKIRMISH ? 6 : 5;
++    int d_options_h = (option_rows * 6 * factor) + 4 * factor;
+     int d_options_x = d_dialog_x + d_dialog_w - 149 * factor;
+     int d_options_y = d_scenariolist_y + d_scenariolist_h + d_margin1 - 2 * factor;
+ 
+@@ -1633,10 +1634,10 @@ int Com_Scenario_Dialog(bool skirmish)
+     name_edt.Set_Text(namebuf, MPLAYER_NAME_MAX);
+     name_edt.Set_Color(&ColorRemaps[(Session.ColorIdx == PCOLOR_DIALOG_BLUE) ? PCOLOR_REALLY_BLUE : Session.ColorIdx]);
+ 
+-    for (HousesType house = HOUSE_USSR; house <= HOUSE_FRANCE; house++) {
++    for (HousesType house = HOUSE_GREECE; house <= HOUSE_TURKEY; house++) {
+         housebtn.Add_Item(Text_String(HouseTypeClass::As_Reference(house).Full_Name()));
+     }
+-    housebtn.Set_Selected_Index(Session.House - HOUSE_USSR);
++    housebtn.Set_Selected_Index(Session.House - HOUSE_GREECE);
+     housebtn.Set_Read_Only(true);
+ 
+     /*........................................................................
+@@ -1669,12 +1670,18 @@ int Com_Scenario_Dialog(bool skirmish)
+     optionlist.Add_Item(Text_String(TXT_CRATES));
+     optionlist.Add_Item(Text_String(TXT_SHADOW_REGROWS));
+     optionlist.Add_Item(Text_String(TXT_CAPTURE_THE_FLAG));
++    if (Session.Type == GAME_SKIRMISH) {
++        optionlist.Add_Item("Reveal Map");
++    }
+ 
+     optionlist.Check_Item(0, Session.Options.Bases);
+     optionlist.Check_Item(1, Session.Options.Tiberium);
+     optionlist.Check_Item(2, Session.Options.Goodies);
+     optionlist.Check_Item(3, Special.IsShadowGrow);
+     optionlist.Check_Item(4, Special.IsCaptureTheFlag);
++    if (Session.Type == GAME_SKIRMISH) {
++        optionlist.Check_Item(5, Session.Options.RevealMap);
++    }
+ 
+     countgauge.Set_Maximum(SessionClass::CountMax[Session.Options.Bases]
+                            - SessionClass::CountMin[Session.Options.Bases]);
+@@ -1982,7 +1989,7 @@ int Com_Scenario_Dialog(bool skirmish)
+             break;
+ 
+         case (BUTTON_HOUSE | KN_BUTTON):
+-            Session.House = HousesType(housebtn.Current_Index() + HOUSE_USSR);
++            Session.House = HousesType(housebtn.Current_Index() + HOUSE_GREECE);
+             strcpy(Session.Handle, namebuf);
+             display = REDRAW_BACKGROUND;
+             transmit = true;
+@@ -2107,6 +2114,9 @@ int Com_Scenario_Dialog(bool skirmish)
+             Session.Options.Goodies = optionlist.Is_Checked(2);
+             Special.IsShadowGrow = optionlist.Is_Checked(3);
+             Special.IsCaptureTheFlag = optionlist.Is_Checked(4);
++            if (Session.Type == GAME_SKIRMISH) {
++                Session.Options.RevealMap = optionlist.Is_Checked(5);
++            }
+ 
+             transmit = true;
+             if (display < REDRAW_PARMS)
+diff --git a/redalert/rules.cpp b/redalert/rules.cpp
+index 544c0ac..be122e1 100644
+--- a/redalert/rules.cpp
++++ b/redalert/rules.cpp
+@@ -643,6 +643,7 @@ bool RulesClass::Heap_Maximums(CCINIClass& ini)
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+     new WarheadTypeClass("Mechanical");
+ #endif
++    new WarheadTypeClass("TurretAP");
+ 
+     Weapons.Set_Heap(WeaponMax);
+     new WeaponTypeClass("Colt45");
+diff --git a/redalert/scenario.cpp b/redalert/scenario.cpp
+index 3738c61..30e87c3 100644
+--- a/redalert/scenario.cpp
++++ b/redalert/scenario.cpp
+@@ -2634,6 +2634,13 @@ bool Read_Scenario_INI(char* fname, bool)
+ #endif
+     }
+ 
++    if (Session.Type == GAME_SKIRMISH && Session.Options.RevealMap) {
++        PlayerPtr->IsVisionary = true;
++        for (CELL cell = 0; cell < MAP_CELL_TOTAL; cell++) {
++            Map.Map_Cell(cell, PlayerPtr);
++        }
++    }
++
+     Call_Back();
+ 
+     /*
+@@ -3157,7 +3164,7 @@ static void Create_Units(bool official)
+     // This is needed for original game behavior, for example in original game you only spawn at corner spawns
+     // in 1vs1 on A Path Beyond as the corner spawns are the first 4, with the remaster logic you also spawn at
+     // the other 4 spawns in 1vs1 randomly
+-    for (int waycount = 0; waycount < max(4, Session.Players.Count() + Session.Options.AIPlayers); waycount++) {
++    for (int waycount = 0; waycount < look_for; waycount++) {
+ #endif
+         if (Scen.Waypoint[waycount] != -1) {
+             waypts[num_waypts] = Scen.Waypoint[waycount];
+diff --git a/redalert/session.cpp b/redalert/session.cpp
+index 5057ca5..f3c89e5 100644
+--- a/redalert/session.cpp
++++ b/redalert/session.cpp
+@@ -150,6 +150,7 @@ SessionClass::SessionClass(void)
+     Options.Tiberium = 0;
+     Options.Goodies = 0;
+     Options.Ghosts = 0;
++    Options.RevealMap = false;
+     Options.UnitCount = 0;
+ 
+     UniqueID = 0;
+@@ -850,17 +851,27 @@ void SessionClass::Read_Scenario_Descriptions(void)
+         std::string search_pattern = Paths.Concatenate_Paths(searchPath, "*.MPR");
+         found = Find_First(search_pattern.c_str(), 0, &ffd);
+         while (found) {
+-            char name_buffer[128];
+-            char digest_buffer[32];
++            bool is_duplicate = false;
++            for (int index = 0; index < Scenarios.Count(); index++) {
++                if (stricmp(Scenarios[index]->Get_Filename(), ffd->GetName()) == 0) {
++                    is_duplicate = true;
++                    break;
++                }
++            }
+ 
+-            CCFileClass file(ffd->GetName());
+-            INIClass ini;
+-            ini.Load(file);
++            if (!is_duplicate) {
++                char name_buffer[128];
++                char digest_buffer[32];
++
++                CCFileClass file(ffd->GetName());
++                INIClass ini;
++                ini.Load(file);
+ 
+-            ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer));
+-            ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
+-            Scenarios.Add(new MultiMission(
+-                ffd->GetName(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false), false));
++                ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer));
++                ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
++                Scenarios.Add(new MultiMission(
++                    ffd->GetName(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false), false));
++            }
+ 
+             found = Find_Next(ffd);
+         }
+diff --git a/redalert/session.h b/redalert/session.h
+index e157e7d..1c97849 100644
+--- a/redalert/session.h
++++ b/redalert/session.h
+@@ -594,6 +594,7 @@ typedef struct
+     int Tiberium;
+     int Goodies;
+     int Ghosts;
++    bool RevealMap;
+     int UnitCount;
+     int AIPlayers;                         // # of AI players allowed to be built
+     char ScenarioDescription[DESCRIP_MAX]; // Used on client machines only
+diff --git a/redalert/startup.cpp b/redalert/startup.cpp
+index 0c4320a..0da4302 100644
+--- a/redalert/startup.cpp
++++ b/redalert/startup.cpp
+@@ -54,6 +54,8 @@ void Print_Error_Exit(char* string);
+ #ifdef _WIN32
+ #include <direct.h>
+ #include "common/utf.h"
++#include <stdio.h>
++#include <string.h>
+ extern void Create_Main_Window(HANDLE instance, int command_show, int width, int height);
+ HINSTANCE ProgramInstance;
+ #else
+@@ -81,6 +83,154 @@ const char* Game_Registry_Key();
+ // Added. ST - 5/14/2019
+ bool ProgEndCalled = false;
+ 
++#ifdef _WIN32
++static HANDLE Open_Crash_Log()
++{
++    char log_path[MAX_PATH] = "VanillaRA-crash.log";
++    char exe_path[MAX_PATH];
++    DWORD path_length = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
++
++    if (path_length > 0 && path_length < MAX_PATH) {
++        char* separator = strrchr(exe_path, '\\');
++        char* forward_separator = strrchr(exe_path, '/');
++        if (forward_separator != NULL && (separator == NULL || forward_separator > separator)) {
++            separator = forward_separator;
++        }
++        if (separator != NULL) {
++            separator[1] = '\0';
++        } else {
++            exe_path[0] = '\0';
++        }
++
++        int written = snprintf(log_path, sizeof(log_path), "%sVanillaRA-crash.log", exe_path);
++        if (written < 0 || written >= sizeof(log_path)) {
++            strcpy(log_path, "VanillaRA-crash.log");
++        }
++    }
++
++    HANDLE log = CreateFileA(log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
++        FILE_ATTRIBUTE_NORMAL, NULL);
++    if (log == INVALID_HANDLE_VALUE) {
++        char temp_path[MAX_PATH];
++        DWORD temp_length = GetTempPathA(MAX_PATH, temp_path);
++        if (temp_length > 0 && temp_length < MAX_PATH) {
++            int written = snprintf(log_path, sizeof(log_path), "%sVanillaRA-crash.log", temp_path);
++            if (written > 0 && written < sizeof(log_path)) {
++                log = CreateFileA(log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
++                    FILE_ATTRIBUTE_NORMAL, NULL);
++            }
++        }
++    }
++    return log;
++}
++
++static void Write_Crash_Log_Line(HANDLE log, char const* line)
++{
++    DWORD written = 0;
++    DWORD length = (DWORD)strlen(line);
++    if (!WriteFile(log, line, length, &written, NULL) || written != length) {
++        OutputDebugStringA("VanillaRA: failed to write crash log.\n");
++    }
++}
++
++void VanillaRA_Log_Runtime_Diagnostic(char const* context, char const* item)
++{
++    HANDLE log = Open_Crash_Log();
++    if (log == INVALID_HANDLE_VALUE) {
++        OutputDebugStringA("VanillaRA: could not write runtime diagnostic.\n");
++        return;
++    }
++
++    char line[1024];
++    SYSTEMTIME time;
++    GetLocalTime(&time);
++    snprintf(line, sizeof(line), "\r\n=== VanillaRA diagnostic %04u-%02u-%02u %02u:%02u:%02u ===\r\n",
++        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond);
++    Write_Crash_Log_Line(log, line);
++    snprintf(line, sizeof(line), "Context: %s\r\nItem: %s\r\n",
++        context != NULL ? context : "unknown", item != NULL ? item : "unknown");
++    Write_Crash_Log_Line(log, line);
++    FlushFileBuffers(log);
++    CloseHandle(log);
++}
++
++static LONG WINAPI VanillaRA_Unhandled_Exception_Filter(EXCEPTION_POINTERS* exception_info)
++{
++    HANDLE log = Open_Crash_Log();
++    if (log == INVALID_HANDLE_VALUE) {
++        OutputDebugStringA("VanillaRA: could not create crash log.\n");
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++
++    char line[1024];
++    SYSTEMTIME time;
++    GetLocalTime(&time);
++    snprintf(line, sizeof(line), "\r\n=== VanillaRA crash %04u-%02u-%02u %02u:%02u:%02u ===\r\n",
++        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond);
++    Write_Crash_Log_Line(log, line);
++    snprintf(line, sizeof(line), "Executable: vanillara.exe\r\nProcess ID: %lu\r\nThread ID: %lu\r\n",
++        GetCurrentProcessId(), GetCurrentThreadId());
++    Write_Crash_Log_Line(log, line);
++
++    EXCEPTION_RECORD* record = (exception_info != NULL) ? exception_info->ExceptionRecord : NULL;
++    if (record != NULL) {
++        snprintf(line, sizeof(line), "Exception code: 0x%08lX\r\nException address: %p\r\n",
++            (unsigned long)record->ExceptionCode, record->ExceptionAddress);
++        Write_Crash_Log_Line(log, line);
++
++        if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
++            char const* access = "unknown";
++            if (record->ExceptionInformation[0] == 0) {
++                access = "read";
++            } else if (record->ExceptionInformation[0] == 1) {
++                access = "write";
++            } else if (record->ExceptionInformation[0] == 8) {
++                access = "execute";
++            }
++            snprintf(line, sizeof(line), "Access violation: %s at %p\r\n",
++                access, (void*)record->ExceptionInformation[1]);
++            Write_Crash_Log_Line(log, line);
++        }
++
++        MEMORY_BASIC_INFORMATION memory_info;
++        if (record->ExceptionAddress != NULL
++            && VirtualQuery(record->ExceptionAddress, &memory_info, sizeof(memory_info)) != 0
++            && memory_info.AllocationBase != NULL) {
++            char module_path[MAX_PATH] = "unknown";
++            GetModuleFileNameA((HMODULE)memory_info.AllocationBase, module_path, sizeof(module_path));
++            ULONG_PTR offset = (ULONG_PTR)record->ExceptionAddress - (ULONG_PTR)memory_info.AllocationBase;
++            snprintf(line, sizeof(line), "Faulting module: %s\r\nFault offset: 0x%llX\r\n", module_path,
++                (unsigned long long)offset);
++            Write_Crash_Log_Line(log, line);
++        }
++    }
++
++    CONTEXT* context = (exception_info != NULL) ? exception_info->ContextRecord : NULL;
++    if (context != NULL) {
++#ifdef _WIN64
++        snprintf(line, sizeof(line),
++            "RIP=0x%llX RAX=0x%llX RBX=0x%llX RCX=0x%llX RDX=0x%llX\r\n"
++            "RSI=0x%llX RDI=0x%llX RSP=0x%llX RBP=0x%llX\r\n",
++            (unsigned long long)context->Rip, (unsigned long long)context->Rax, (unsigned long long)context->Rbx,
++            (unsigned long long)context->Rcx, (unsigned long long)context->Rdx, (unsigned long long)context->Rsi,
++            (unsigned long long)context->Rdi, (unsigned long long)context->Rsp, (unsigned long long)context->Rbp);
++#else
++        snprintf(line, sizeof(line),
++            "EIP=0x%08lX EAX=0x%08lX EBX=0x%08lX ECX=0x%08lX EDX=0x%08lX\r\n"
++            "ESI=0x%08lX EDI=0x%08lX ESP=0x%08lX EBP=0x%08lX\r\n",
++            (unsigned long)context->Eip, (unsigned long)context->Eax, (unsigned long)context->Ebx,
++            (unsigned long)context->Ecx, (unsigned long)context->Edx, (unsigned long)context->Esi,
++            (unsigned long)context->Edi, (unsigned long)context->Esp, (unsigned long)context->Ebp);
++#endif
++        Write_Crash_Log_Line(log, line);
++    }
++
++    FlushFileBuffers(log);
++    CloseHandle(log);
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++#endif
++
+ extern char* BigShapeBufferStart;
+ extern char* TheaterShapeBufferStart;
+ extern unsigned int IsTheaterShape;
+@@ -277,6 +427,10 @@ int DLL_Startup(const char* command_line_in)
+ 
+ int main(int argc, char* argv[])
+ {
++#ifdef _WIN32
++    SetUnhandledExceptionFilter(VanillaRA_Unhandled_Exception_Filter);
++#endif
++
+     UtfArgs args(argc, argv);
+     WWDebugString("RA95 - Starting up.\n");
+ 
+diff --git a/redalert/techno.cpp b/redalert/techno.cpp
+index 682741b..9a74862 100644
+--- a/redalert/techno.cpp
++++ b/redalert/techno.cpp
+@@ -2888,6 +2888,19 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+             return (FIRE_CANT);
+         }
+ 
++        if (weapon->Bullet == NULL) {
++            static bool warning_reported = false;
++            if (!warning_reported) {
++#ifdef _WIN32
++                VanillaRA_Log_Runtime_Diagnostic("TechnoClass::Can_Fire", weapon->Name());
++#else
++                WWDebugString("RA95 - Firing skipped because weapon has no projectile.\n");
++#endif
++                warning_reported = true;
++            }
++            return (FIRE_CANT);
++        }
++
+         /*
+         **	Can only fire anti-aircraft weapons against aircraft unless the aircraft is
+         **	sitting on the ground.
+@@ -3255,6 +3268,19 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         if (weapon == NULL)
+             return (NULL);
+ 
++        if (weapon->Bullet == NULL || weapon->WarheadPtr == NULL) {
++            static bool warning_reported = false;
++            if (!warning_reported) {
++#ifdef _WIN32
++                VanillaRA_Log_Runtime_Diagnostic("TechnoClass::Fire_At", weapon->Name());
++#else
++                WWDebugString("RA95 - Firing skipped because weapon data is incomplete.\n");
++#endif
++                warning_reported = true;
++            }
++            return (NULL);
++        }
++
+         BulletTypeClass const& btype = *weapon->Bullet;
+ 
+         /*
+@@ -6435,6 +6461,24 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         return (cost);
+     }
+ 
++    static bool Has_Weapon_Rating_Data(WeaponTypeClass const* weapon, char const* context)
++    {
++        if (weapon != NULL && weapon->Bullet != NULL && weapon->WarheadPtr != NULL && weapon->ROF != 0) {
++            return (true);
++        }
++
++        static bool warning_reported = false;
++        if (!warning_reported) {
++#ifdef _WIN32
++            VanillaRA_Log_Runtime_Diagnostic(context, weapon != NULL ? weapon->Name() : NULL);
++#else
++            WWDebugString("RA95 - Skipping weapon rating because weapon data is incomplete.\n");
++#endif
++            warning_reported = true;
++        }
++        return (false);
++    }
++
+     /***********************************************************************************************
+      * TechnoClass::Anti_Air -- Determines the anti-aircraft strength of the object.               *
+      *                                                                                             *
+@@ -6457,6 +6501,9 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+ 
+         if (Is_Weapon_Equipped()) {
+             WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
++            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Air")) {
++                return (0);
++            }
+             BulletTypeClass const* bullet = weapon->Bullet;
+             WarheadTypeClass const* warhead = weapon->WarheadPtr;
+ 
+@@ -6493,10 +6540,10 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         assert(IsActive);
+ 
+         if (Is_Weapon_Equipped()) {
+-            if (!Techno_Type_Class()->PrimaryWeapon->Bullet->IsAntiGround)
++            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
++            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Armor") || !weapon->Bullet->IsAntiGround)
+                 return (0);
+ 
+-            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
+             BulletTypeClass const* bullet = weapon->Bullet;
+             WarheadTypeClass const* warhead = weapon->WarheadPtr;
+             int mrange = min(weapon->Range, 0x0400);
+@@ -6535,10 +6582,10 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         assert(IsActive);
+ 
+         if (Is_Weapon_Equipped()) {
+-            if (!Techno_Type_Class()->PrimaryWeapon->Bullet->IsAntiGround)
++            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
++            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Infantry") || !weapon->Bullet->IsAntiGround)
+                 return (0);
+ 
+-            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
+             BulletTypeClass const* bullet = weapon->Bullet;
+             WarheadTypeClass const* warhead = weapon->WarheadPtr;
+             int mrange = min(weapon->Range, 0x0400);
+diff --git a/redalert/type.h b/redalert/type.h
+index 8ed3533..02da11e 100644
+--- a/redalert/type.h
++++ b/redalert/type.h
+@@ -1240,6 +1240,7 @@ public:
+     **	identification number for this unit class.
+     */
+     InfantryType Type;
++    int BuildLimit;
+ 
+     /*
+     **	When this infantry unit is loaded onto a transport, then this
+diff --git a/redalert/weapon.cpp b/redalert/weapon.cpp
+index f113c68..60248d3 100644
+--- a/redalert/weapon.cpp
++++ b/redalert/weapon.cpp
+@@ -306,6 +306,19 @@ ArmorType Armor_From_Name(char const* name)
+ ThreatType WeaponTypeClass::Allowed_Threats(void) const
+ {
+     ThreatType threat = THREAT_NORMAL;
++    if (Bullet == NULL) {
++        static bool warning_reported = false;
++        if (!warning_reported) {
++#ifdef _WIN32
++            VanillaRA_Log_Runtime_Diagnostic("WeaponTypeClass::Allowed_Threats", Name());
++#else
++            WWDebugString("RA95 - Weapon threat rating skipped because weapon has no projectile.\n");
++#endif
++            warning_reported = true;
++        }
++        return (threat);
++    }
++
+     if (Bullet->IsAntiAircraft) {
+         threat = threat | THREAT_AIR;
+     }
