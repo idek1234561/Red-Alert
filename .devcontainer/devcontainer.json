@@ -1,0 +1,7 @@
+{
+  "name": "Red Alert VanillaRA",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "postCreateCommand": "bash .devcontainer/build-vanillara.sh"
+}
