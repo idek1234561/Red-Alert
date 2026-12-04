@@ -437,11 +437,14 @@ ResultType InfantryClass::Take_Damage(int& damage, int distance, WarheadType war
             Assign_Mission(MISSION_HUNT);
         }
 
-        if (source != NULL) {
+        bool is_melee = Techno_Type_Class()->IsMelee;
+        if (source != NULL && !is_melee) {
             Scatter(source_coord);
         }
 
-        if (source != NULL && Fear < FEAR_SCARED) {
+        if (is_melee) {
+            Fear = FEAR_NONE;
+        } else if (source != NULL && Fear < FEAR_SCARED) {
             if (Class->IsFraidyCat) {
                 Fear = FEAR_PANIC;
             } else {
@@ -3655,6 +3658,14 @@ void InfantryClass::Write_INI(CCINIClass& ini)
  *=============================================================================================*/
 void InfantryClass::Fear_AI(void)
 {
+    if (Techno_Type_Class()->IsMelee) {
+        Fear = FEAR_NONE;
+        if (IsProne) {
+            Do_Action(DO_GET_UP);
+        }
+        return;
+    }
+
     /*
     **	After a time, the infantry will gain courage.
     */
@@ -3807,7 +3818,7 @@ void InfantryClass::Firing_AI(void)
                 **	If the target is in range, and the NavCom is the same, then just
                 **	stop and keep firing.
                 */
-                if (TarCom == NavCom) {
+                if (TarCom == NavCom || Techno_Type_Class()->IsMelee) {
                     NavCom = TARGET_NONE;
                     Path[0] = FACING_NONE;
                 }
@@ -3990,7 +4001,8 @@ void InfantryClass::Movement_AI(void)
             /*
             **	When in guard mode, never allow a valid navcom.
             */
-            if (Mission == MISSION_GUARD && MissionQueue == MISSION_NONE && Target_Legal(NavCom)) {
+            if (Mission == MISSION_GUARD && !Techno_Type_Class()->IsMelee && MissionQueue == MISSION_NONE
+                && Target_Legal(NavCom)) {
                 Assign_Destination(TARGET_NONE);
                 //				if (IsTethered) Scatter(0, true);
             }
@@ -4023,7 +4035,8 @@ void InfantryClass::Movement_AI(void)
             **	A head to coordinate is needed. If there is no path
             **	available, then create one.
             */
-            if (Target_Legal(NavCom) && Strength && Mission != MISSION_GUARD) {
+            if (Target_Legal(NavCom) && Strength
+                && (Mission != MISSION_GUARD || Techno_Type_Class()->IsMelee)) {
 
                 /*
                 **	Determine if the next cell in the list is available

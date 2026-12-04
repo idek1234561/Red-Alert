@@ -139,6 +139,8 @@ public:
     unsigned IsInaccurate : 1;
 
 private:
+    bool Try_Deflect(COORDINATE start, COORDINATE end);
+
     // Crude animation flag.
     unsigned IsToAnimate : 1;
 

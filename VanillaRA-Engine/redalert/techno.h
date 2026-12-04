@@ -305,6 +305,7 @@ public:
     {
         return ((TechnoTypeClass*)&Class_Of());
     };
+    int Max_Strength(void) const;
     bool Is_Visible_On_Radar(void) const;
     int Anti_Air(void) const;
     int Anti_Armor(void) const;

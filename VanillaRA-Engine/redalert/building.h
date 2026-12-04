@@ -193,6 +193,7 @@ public:
     **	discrepancy, then the owner power is adjusted accordingly.
     */
     int LastStrength;
+    int UpgradeLevel;
 
     /*
     ** This is a target id of an animation we're keeping track of.  Examples
@@ -275,6 +276,10 @@ public:
     virtual short const* Overlap_List(bool redraw = false) const;
     int Shape_Number(void) const;
     int Power_Output(void) const;
+    int Max_Strength(void) const;
+    int Upgrade_Cost(void) const;
+    bool Can_Upgrade(void) const;
+    bool Upgrade(void);
     CELL Check_Point(CheckPointType cp) const;
 
     /*

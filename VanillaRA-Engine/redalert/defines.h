@@ -1573,6 +1573,8 @@ typedef enum InfantryType : char
     INFANTRY_MECHANIC,
 #endif
 
+    INFANTRY_JEDI, // Jedi Knight
+
     INFANTRY_COUNT,
     INFANTRY_FIRST = 0
 #ifdef FIXIT_CSII //	checked - ajw 9/28/98

@@ -180,6 +180,7 @@ DisplayClass::DisplayClass(void)
     , IsRubberBand(false)
     , IsTentative(false)
     , IsShadowPresent(false)
+    , SelectedWallCell(-1)
     , BandX(0)
     , BandY(0)
     , NewX(0)
@@ -278,6 +279,7 @@ void DisplayClass::Init_Clear(void)
     IsRubberBand = false;
     IsTentative = false;
     IsSellMode = false;
+    SelectedWallCell = -1;
 
     /*
     ** Empty all the display's layers
@@ -1753,24 +1755,20 @@ bool DisplayClass::Coord_To_Pixel(COORDINATE coord, int& x, int& y) const
 #else
 bool DisplayClass::Coord_To_Pixel(COORDINATE coord, int& x, int& y) const
 {
-    if (coord) {
-        int xtac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(TacticalCoord)));
-        int xoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(coord)));
+    int xtac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(TacticalCoord)));
+    int xoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(coord)));
 
-        xoff = (xoff + EDGE_ZONE) - xtac;
-        if ((unsigned)xoff <= (unsigned)(TacLeptonWidth + EDGE_ZONE * 2)) {
-            int ytac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(TacticalCoord)));
-            int yoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(coord)));
+    xoff = (xoff + EDGE_ZONE) - xtac;
+    int ytac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(TacticalCoord)));
+    int yoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(coord)));
 
-            yoff = (yoff + EDGE_ZONE) - ytac;
-            if ((unsigned)yoff <= (unsigned)(TacLeptonHeight + EDGE_ZONE * 2)) {
-                x = Lepton_To_Pixel(xoff) - CELL_PIXEL_W * 2;
-                y = Lepton_To_Pixel(yoff) - CELL_PIXEL_H * 2;
-                return (true);
-            }
-        }
-    }
-    return (false);
+    yoff = (yoff + EDGE_ZONE) - ytac;
+
+    x = Lepton_To_Pixel(xoff) - CELL_PIXEL_W * 2;
+    y = Lepton_To_Pixel(yoff) - CELL_PIXEL_H * 2;
+
+    return (coord && (unsigned)xoff <= (unsigned)(TacLeptonWidth + EDGE_ZONE * 2)
+            && (unsigned)yoff <= (unsigned)(TacLeptonHeight + EDGE_ZONE * 2));
 }
 #endif
 
@@ -2231,6 +2229,75 @@ void DisplayClass::Draw_It(bool forced)
             BStart(BENCH_SHROUD);
             Redraw_Shadow();
             BEnd(BENCH_SHROUD);
+
+            if (SelectedWallCell >= 0) {
+                CellClass const& selected_wall = (*this)[SelectedWallCell];
+                if (selected_wall.Overlay == OVERLAY_NONE
+                    || !OverlayTypeClass::As_Reference(selected_wall.Overlay).IsWall) {
+                    SelectedWallCell = -1;
+                } else {
+                    OverlayTypeClass const& wall = OverlayTypeClass::As_Reference(selected_wall.Overlay);
+                    int x, y;
+                    if (wall.DamageLevels > 0 && Coord_To_Pixel(Cell_Coord(SelectedWallCell), x, y)) {
+                        GraphicViewPortClass draw_window(LogicPage->Get_Graphic_Buffer(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWX]
+                                                             + LogicPage->Get_XPos(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWY]
+                                                             + LogicPage->Get_YPos(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWWIDTH],
+                                                         WindowList[WINDOW_TACTICAL][WINDOWHEIGHT]);
+                        int width = CELL_PIXEL_W;
+                        int xx = x - width / 2;
+                        int yy = y - CELL_PIXEL_H / 2;
+                        int damage_level = min((int)(selected_wall.OverlayData >> 4), wall.DamageLevels);
+                        fixed ratio = fixed(wall.DamageLevels - damage_level, wall.DamageLevels);
+                        int pwidth = Bound((width - 2) * ratio, 1, width - 2);
+                        int color = LTGREEN;
+                        if (ratio <= Rule.ConditionYellow) {
+                            color = YELLOW;
+                        }
+                        if (ratio <= Rule.ConditionRed) {
+                            color = RED;
+                        }
+
+                        draw_window.Remap(xx + 1, yy + 1, width - 1, 2, Map.FadingShade);
+                        draw_window.Draw_Rect(xx, yy, xx + width - 1, yy + 3, BLACK);
+                        draw_window.Fill_Rect(xx + 1, yy + 1, xx + pwidth, yy + 2, color);
+                    }
+                }
+            }
+
+            for (int index = 0; index < CurrentObject.Count(); index++) {
+                if (CurrentObject[index]->What_Am_I() == RTTI_BUILDING) {
+                    BuildingClass const* building = (BuildingClass const*)CurrentObject[index];
+                    int button_x, button_y, button_width, button_height;
+                    if (Upgrade_Button_Bounds(building, button_x, button_y, button_width, button_height)) {
+                        GraphicViewPortClass draw_window(LogicPage->Get_Graphic_Buffer(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWX]
+                                                             + LogicPage->Get_XPos(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWY]
+                                                             + LogicPage->Get_YPos(),
+                                                         WindowList[WINDOW_TACTICAL][WINDOWWIDTH],
+                                                         WindowList[WINDOW_TACTICAL][WINDOWHEIGHT]);
+                        int center_x = button_x + button_width / 2;
+                        int arrow_head_height = 5 * RESFACTOR;
+                        int arrow_head_half_width = button_width / 2 - RESFACTOR;
+                        for (int row = 0; row < arrow_head_height; row++) {
+                            int half_width = row * arrow_head_half_width / (arrow_head_height - 1);
+                            draw_window.Fill_Rect(center_x - half_width,
+                                                  button_y + row,
+                                                  center_x + half_width,
+                                                  button_y + row,
+                                                  LTGREEN);
+                        }
+                        draw_window.Fill_Rect(center_x - RESFACTOR,
+                                              button_y + arrow_head_height,
+                                              center_x + RESFACTOR,
+                                              button_y + button_height - 1,
+                                              LTGREEN);
+                    }
+                }
+            }
         }
         HidPage.Unlock();
 
@@ -2268,6 +2335,34 @@ void DisplayClass::Draw_It(bool forced)
 #endif
         BEnd(BENCH_TACTICAL);
     }
+}
+
+bool DisplayClass::Upgrade_Button_Bounds(BuildingClass const* building,
+                                         int& x,
+                                         int& y,
+                                         int& width,
+                                         int& height) const
+{
+    if (building == NULL || !building->Is_Selected_By_Player()
+        || building->Owner() != PlayerPtr->Class->House || !building->Can_Upgrade()) {
+        return false;
+    }
+
+    int center_x, center_y;
+    if (!Coord_To_Pixel(building->Center_Coord(), center_x, center_y))
+        return false;
+
+    int building_width, building_height;
+    building->Class->Dimensions(building_width, building_height);
+    if (building->Class->Type == STRUCT_BARRACKS) {
+        center_y -= 5;
+    }
+
+    width = 12 * RESFACTOR;
+    height = 10 * RESFACTOR;
+    x = center_x - width / 2;
+    y = center_y - building_height / 2 - height - RESFACTOR;
+    return true;
 }
 
 /***********************************************************************************************
@@ -3821,6 +3916,42 @@ void DisplayClass::Mouse_Left_Up(CELL cell, bool shadow, ObjectClass* object, Ac
  *=============================================================================================*/
 void DisplayClass::Mouse_Left_Release(CELL cell, int x, int y, ObjectClass* object, ActionType action, bool wsmall)
 {
+    if (!PendingObjectPtr && !IsRubberBand) {
+        for (int index = 0; index < CurrentObject.Count(); index++) {
+            if (CurrentObject[index]->What_Am_I() == RTTI_BUILDING) {
+                BuildingClass* building = (BuildingClass*)CurrentObject[index];
+                int button_x, button_y, button_width, button_height;
+                if (Upgrade_Button_Bounds(building, button_x, button_y, button_width, button_height)
+                    && x >= button_x && x < button_x + button_width && y >= button_y
+                    && y < button_y + button_height) {
+                    if (building->Upgrade()) {
+                        Sound_Effect(VOC_CLICK, building->Coord);
+                    } else {
+                        Sound_Effect(VOC_SCOLD, building->Coord);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    CELL selected_wall = -1;
+    if (!PendingObjectPtr && !IsRubberBand && cell >= 0 && cell < MAP_CELL_TOTAL
+        && (*this)[cell].Overlay != OVERLAY_NONE
+        && OverlayTypeClass::As_Reference((*this)[cell].Overlay).IsWall) {
+        selected_wall = cell;
+    }
+
+    if (SelectedWallCell != selected_wall) {
+        if (SelectedWallCell >= 0) {
+            (*this)[SelectedWallCell].Redraw_Objects();
+        }
+        SelectedWallCell = selected_wall;
+        if (SelectedWallCell >= 0) {
+            (*this)[SelectedWallCell].Redraw_Objects();
+        }
+    }
+
     if (PendingObjectPtr) {
         /*
         **	Try to place the pending object onto the map.

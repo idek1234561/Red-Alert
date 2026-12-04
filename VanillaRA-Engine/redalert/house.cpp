@@ -626,6 +626,7 @@ HouseClass::HouseClass(HousesType house)
     , CurUnits(0)
     , CurBuildings(0)
     , CurInfantry(0)
+    , JediQuantity(0)
     , CurVessels(0)
     , CurAircraft(0)
     , Tiberium(0)
@@ -825,7 +826,9 @@ static bool Is_Infantry_Build_Limit_Reached(HouseClass const& house, ObjectTypeC
         return (false);
 
     InfantryTypeClass const& infantry = (InfantryTypeClass const&)*type;
-    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) >= infantry.BuildLimit);
+    FactoryClass* factory = house.Fetch_Factory(RTTI_INFANTRYTYPE);
+    int queued = factory ? factory->Queued_Count(RTTI_INFANTRYTYPE, infantry.Type) : 0;
+    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) + queued >= infantry.BuildLimit);
 }
 
 bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
@@ -852,7 +855,8 @@ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
     if (!NewUnitsEnabled) {
         switch (type->What_Am_I()) {
         case RTTI_INFANTRYTYPE:
-            if (((InfantryTypeClass*)type)->ID >= INFANTRY_RA_COUNT)
+            if (((InfantryTypeClass*)type)->ID >= INFANTRY_RA_COUNT
+                && ((InfantryTypeClass*)type)->ID != INFANTRY_JEDI)
                 return (false);
             break;
         case RTTI_UNITTYPE:
@@ -2551,13 +2555,22 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
 
     fptr = Fetch_Factory(type);
 
-    /*
-    **	If the house is already busy producing the requested object, then
-    **	return with this failure code, unless we are restarting production.
-    */
     if (fptr != NULL) {
-        if (fptr->Is_Building()) {
-            return (PROD_CANT);
+        if (fptr->Get_Object() == NULL && fptr->Has_Queued()) {
+            fptr->Start_Next();
+        }
+
+        if (fptr->Current_Matches(type, id) && !fptr->Is_Building() && !fptr->Has_Completed()) {
+            result = true;
+        } else {
+            if (!fptr->Queue(type, id))
+                return (PROD_CANT);
+
+            if (PlayerPtr == this && !RunningAsDLL) {
+                Map.Column[0].Flag_To_Redraw();
+                Map.Column[1].Flag_To_Redraw();
+            }
+            return (PROD_OK);
         }
     } else {
         fptr = new FactoryClass();
@@ -2622,7 +2635,7 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
  * HISTORY:                                                                                    *
  *   05/08/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-ProdFailType HouseClass::Suspend_Production(RTTIType type)
+ProdFailType HouseClass::Suspend_Production(RTTIType type, int id)
 {
     assert(Houses.ID(this) == ID);
 
@@ -2634,6 +2647,14 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type)
     */
     if (fptr == NULL)
         return (PROD_CANT);
+
+    if (fptr->Remove_Queued(type, id)) {
+        if (PlayerPtr == this && !RunningAsDLL) {
+            Map.Column[0].Flag_To_Redraw();
+            Map.Column[1].Flag_To_Redraw();
+        }
+        return (PROD_OK);
+    }
 
     /*
     **	Actually suspend the production.
@@ -2670,7 +2691,7 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type)
  * HISTORY:                                                                                    *
  *   05/08/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-ProdFailType HouseClass::Abandon_Production(RTTIType type)
+ProdFailType HouseClass::Abandon_Production(RTTIType type, bool placement_complete)
 {
     assert(Houses.ID(this) == ID);
 
@@ -2681,6 +2702,36 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type)
     */
     if (fptr == NULL)
         return (PROD_CANT);
+
+    if (placement_complete) {
+        if (fptr->Get_Production_Object() == NULL && fptr->Has_Queued()) {
+            fptr->Start_Next();
+        }
+
+        TechnoClass* display_object = fptr->Get_Object();
+        RTTIType display_type =
+            display_object ? display_object->Techno_Type_Class()->What_Am_I() : fptr->Queued_Type();
+        int display_id = display_object ? display_object->Techno_Type_Class()->ID : fptr->Queued_ID();
+        if (display_type != RTTI_NONE && display_id >= 0) {
+            if (Session.Type == GAME_GLYPHX_MULTIPLAYER) {
+                if (IsHuman) {
+#ifdef REMASTER_BUILD
+                    Sidebar_Glyphx_Factory_Link(fptr->ID, display_type, display_id, this);
+#endif
+                }
+            } else if (PlayerPtr == this) {
+                Map.Factory_Link(fptr->ID, display_type, display_id);
+            }
+            return (PROD_OK);
+        }
+
+        if (PlayerPtr == this && !RunningAsDLL) {
+            Map.Abandon_Production(type, fptr->ID);
+        }
+        Set_Factory(type, NULL);
+        delete fptr;
+        return (PROD_OK);
+    }
 
     /*
     **	Tell the sidebar that it needs to be redrawn because of this.
@@ -2716,7 +2767,34 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type)
     /*
     **	Abandon production of the object.
     */
-    fptr->Abandon();
+    if (fptr->Get_Production_Object() == NULL && fptr->Has_Completed()) {
+        fptr->Abandon_Completed();
+    } else {
+        fptr->Abandon();
+    }
+
+    if (fptr->Has_Queued() || fptr->Has_Completed()) {
+        if (fptr->Get_Production_Object() == NULL && fptr->Has_Queued()) {
+            fptr->Start_Next();
+        }
+
+        TechnoClass* display_object = fptr->Get_Object();
+        RTTIType queued_type = display_object ? display_object->Techno_Type_Class()->What_Am_I() : fptr->Queued_Type();
+        int queued_id = display_object ? display_object->Techno_Type_Class()->ID : fptr->Queued_ID();
+        if (queued_type != RTTI_NONE && queued_id >= 0) {
+            if (Session.Type == GAME_GLYPHX_MULTIPLAYER) {
+                if (IsHuman) {
+#ifdef REMASTER_BUILD
+                    Sidebar_Glyphx_Factory_Link(fptr->ID, queued_type, queued_id, this);
+#endif
+                }
+            } else if (PlayerPtr == this) {
+                Map.Factory_Link(fptr->ID, queued_type, queued_id);
+            }
+        }
+        return (PROD_OK);
+    }
+
     Set_Factory(type, NULL);
     delete fptr;
 
@@ -3217,7 +3295,7 @@ bool HouseClass::Place_Object(RTTIType type, CELL cell)
                     */
                     factory->Set_Is_Blocked(false);
                     factory->Completed();
-                    Abandon_Production(type);
+                    Abandon_Production(type, true);
 #ifdef REMASTER_BUILD
                     /*
                     ** Could be tied to an achievement. ST - 11/11/2019 11:56AM
@@ -3282,7 +3360,7 @@ bool HouseClass::Place_Object(RTTIType type, CELL cell)
                     builder->Transmit_Message(RADIO_HELLO, tech);
                     if (tech->Unlimbo(Cell_Coord(cell))) {
                         factory->Completed();
-                        Abandon_Production(type);
+                        Abandon_Production(type, true);
 
                         if (PlayerPtr == this) {
                             Sound_Effect(VOC_PLACE_BUILDING_DOWN);
@@ -6686,10 +6764,16 @@ void HouseClass::Tracking_Remove(TechnoClass const* techno)
         if (!((InfantryClass*)techno)->IsTechnician) {
             type = ((InfantryTypeClass const&)techno->Class_Of()).Type;
 #ifdef FIXIT_CSII //	checked - ajw 9/28/98
-            if (type >= INFANTRY_RA_COUNT)
-                type -= INFANTRY_RA_COUNT;
-#endif
+            if (type == INFANTRY_JEDI) {
+                JediQuantity--;
+            } else {
+                if (type >= INFANTRY_RA_COUNT)
+                    type -= INFANTRY_RA_COUNT;
+                IQuantity[type]--;
+            }
+#else
             IQuantity[type]--;
+#endif
         }
         break;
 
@@ -6771,10 +6855,14 @@ void HouseClass::Tracking_Add(TechnoClass const* techno)
         infantry = ((InfantryTypeClass const&)techno->Class_Of()).Type;
         if (!((InfantryClass*)techno)->IsTechnician) {
 #ifdef FIXIT_CSII //	checked - ajw 9/28/98
-            quant = infantry;
-            if (quant >= INFANTRY_RA_COUNT)
-                quant -= INFANTRY_RA_COUNT;
-            IQuantity[quant]++;
+            if (infantry == INFANTRY_JEDI) {
+                JediQuantity++;
+            } else {
+                quant = infantry;
+                if (quant >= INFANTRY_RA_COUNT)
+                    quant -= INFANTRY_RA_COUNT;
+                IQuantity[quant]++;
+            }
 #else
             IQuantity[infantry]++;
 #endif

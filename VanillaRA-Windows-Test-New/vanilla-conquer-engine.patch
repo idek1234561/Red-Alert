@@ -1,618 +1,1946 @@
-diff --git a/redalert/bbdata.cpp b/redalert/bbdata.cpp
-index 6f46896..bac696b 100644
---- a/redalert/bbdata.cpp
-+++ b/redalert/bbdata.cpp
-@@ -176,6 +176,8 @@ void BulletTypeClass::Init_Heap(void)
-     new BulletTypeClass("GPSSatellite"); //	BULLET_GPS_SATELLITE
-     new BulletTypeClass("NukeUp");       //	BULLET_NUKE_UP
-     new BulletTypeClass("NukeDown");     //	BULLET_NUKE_DOWN
-+    new BulletTypeClass("TurretCannon"); //	BULLET_TURRET_CANNON
-+    new BulletTypeClass("PillboxShot");  //	BULLET_PILLBOX_SHOT
+diff --git a/.devcontainer/Dockerfile b/.devcontainer/Dockerfile
+index 49644f1..53585fa 100644
+--- a/.devcontainer/Dockerfile
++++ b/.devcontainer/Dockerfile
+@@ -2,6 +2,8 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+ 
+ ARG SDL2_VERSION=2.30.5
+ ARG SDL2_SHA256=a8dd1d6ac28acf21643d23f849ba97a390d872bff2d18ce91b5b5c0fbc8e0605
++ARG OPENAL_VERSION=1.21.0
++ARG OPENAL_SHA256=043ce64163b268cb3068af949328adaeda38c1116db793182d49af1ba3e4ecd3
+ 
+ RUN apt-get update \
+     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+@@ -10,6 +12,7 @@ RUN apt-get update \
+         cmake \
+         curl \
+         mingw-w64 \
++        unzip \
+     && rm -rf /var/lib/apt/lists/*
+ 
+ RUN curl --fail --location --silent --show-error \
+@@ -19,5 +22,15 @@ RUN curl --fail --location --silent --show-error \
+     && tar -xzf /tmp/sdl2-mingw.tar.gz -C /opt \
+     && rm /tmp/sdl2-mingw.tar.gz
+ 
++RUN curl --fail --location --silent --show-error \
++        "https://openal-soft.org/openal-binaries/openal-soft-${OPENAL_VERSION}-bin.zip" \
++        --output /tmp/openal-soft.zip \
++    && echo "${OPENAL_SHA256}  /tmp/openal-soft.zip" | sha256sum --check --status \
++    && unzip -q /tmp/openal-soft.zip -d /opt \
++    && mv "/opt/openal-soft-${OPENAL_VERSION}-bin/bin/Win64/soft_oal.dll" \
++        "/opt/openal-soft-${OPENAL_VERSION}-bin/bin/Win64/OpenAL32.dll" \
++    && rm /tmp/openal-soft.zip
++
+ ENV SDL2_ROOT_DIR=/opt/SDL2-2.30.5/x86_64-w64-mingw32
+-ENV CMAKE_FIND_ROOT_PATH=/opt/SDL2-2.30.5/x86_64-w64-mingw32
++ENV OPENAL_ROOT_DIR=/opt/openal-soft-1.21.0-bin
++ENV CMAKE_FIND_ROOT_PATH=/opt/SDL2-2.30.5/x86_64-w64-mingw32;/opt/openal-soft-1.21.0-bin
+diff --git a/.devcontainer/build-vanillara.sh b/.devcontainer/build-vanillara.sh
+index cee587e..d3247f0 100644
+--- a/.devcontainer/build-vanillara.sh
++++ b/.devcontainer/build-vanillara.sh
+@@ -5,13 +5,21 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ engine_dir="$repo_root/VanillaRA-Engine"
+ build_dir="${VANILLARA_BUILD_DIR:-$engine_dir/build-codespace}"
+ sdl2_root="${SDL2_ROOT_DIR:-/opt/SDL2-2.30.5/x86_64-w64-mingw32}"
+-export CMAKE_FIND_ROOT_PATH="$sdl2_root"
++openal_root="${OPENAL_ROOT_DIR:-/opt/openal-soft-1.21.0-bin}"
++export CMAKE_FIND_ROOT_PATH="$sdl2_root;$openal_root"
+ 
+ if [[ ! -f "$sdl2_root/lib/libSDL2.dll.a" || ! -f "$sdl2_root/bin/SDL2.dll" ]]; then
+     printf 'SDL2 MinGW development files not found at %s\n' "$sdl2_root" >&2
+     exit 1
+ fi
+ 
++if [[ ! -f "$openal_root/include/AL/al.h" \
++    || ! -f "$openal_root/libs/Win64/libOpenAL32.dll.a" \
++    || ! -f "$openal_root/bin/Win64/OpenAL32.dll" ]]; then
++    printf 'OpenAL Soft MinGW development files not found at %s\n' "$openal_root" >&2
++    exit 1
++fi
++
+ cmake -S "$engine_dir" -B "$build_dir" -G "Unix Makefiles" \
+     -DCMAKE_TOOLCHAIN_FILE="$engine_dir/cmake/x86_64-mingw-w64-toolchain.cmake" \
+     -DSDL2_ROOT_DIR="$sdl2_root" \
+@@ -20,10 +28,12 @@ cmake -S "$engine_dir" -B "$build_dir" -G "Unix Makefiles" \
+     -DBUILD_REMASTERRA=OFF \
+     -DBUILD_REMASTERTD=OFF \
+     -DSDL2=ON \
+-    -DOPENAL=OFF \
++    -DOPENAL_ROOT="$openal_root" \
++    -DOPENAL=ON \
+     -DDSOUND=OFF \
+     -DDDRAW=OFF
+ 
+ cmake --build "$build_dir" --target VanillaRA --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+ cp "$sdl2_root/bin/SDL2.dll" "$build_dir/SDL2.dll"
+-printf 'VanillaRA executable and SDL2.dll are in %s\n' "$build_dir"
++cp "$openal_root/bin/Win64/OpenAL32.dll" "$build_dir/OpenAL32.dll"
++printf 'VanillaRA executable, SDL2.dll, and OpenAL32.dll are in %s\n' "$build_dir"
+diff --git a/ENGINE_HANDOFF.md b/ENGINE_HANDOFF.md
+index baf18c7..71ede19 100644
+--- a/ENGINE_HANDOFF.md
++++ b/ENGINE_HANDOFF.md
+@@ -6,11 +6,18 @@ This section describes the separate VanillaRA fork build used for the current cr
+ 
+ - The latest previously pushed `Red-Alert` commit was `dec2087`. The vendored engine source and this handoff update must be pushed for a fresh Codespace to receive them.
+ - `VanillaRA-Engine/` now contains the complete modified Vanilla-Conquer source tree, based on upstream commit `9103a8e5aa9189ac222b74b5e439d0ae2c4fc39a` and incorporating local engine commit `50f5ce85e1aba7261194fd128b16e6dc8346e3f6`. See `VanillaRA-Engine/UPSTREAM.md` and preserve the included license and EA terms.
+-- `VanillaRA-Windows-Test-New/` contains the built `vanillara.exe`, matching `SDL2.dll`, test `rules.ini`, and `vanilla-conquer-engine.patch`. The patch was regenerated from the modified source and verified to apply to a clean export of the pinned upstream commit.
+-- The Windows cross-build succeeded with `cmake --build /tmp/vanillara-mapfix/build-mingw-sdl2-cross --target VanillaRA -j4`. `.devcontainer/` now installs the MinGW toolchain and checksum-pinned SDL2 development package; it runs `.devcontainer/build-vanillara.sh` when a Codespace is created. The resulting executable and SDL2 DLL are placed in the ignored `VanillaRA-Engine/build-codespace/` directory.
++- `VanillaRA-Windows-Test-New/` is the tracked test package containing the custom executable, SDL2/OpenAL runtime libraries, rules files, and `vanilla-conquer-engine.patch`. `aftrmath-jedi-override.ini` contains the two Jedi overrides to merge into the licensed game's Aftermath rules. Full game data and extracted game assets remain local and are not committed.
++- The Windows cross-build succeeded with `cmake --build /tmp/vanillara-mapfix/build-mingw-sdl2-cross --target VanillaRA -j4`. `.devcontainer/` installs checksum-pinned SDL2 and OpenAL Soft development packages; it runs `.devcontainer/build-vanillara.sh` when a Codespace is created. The executable, SDL2 DLL, and OpenAL DLL are placed in the ignored `VanillaRA-Engine/build-codespace/` directory.
++- The Codespace build now enables the Vanilla Conquer OpenAL backend using checksum-pinned OpenAL Soft 1.21.0. It produces `OpenAL32.dll` alongside `vanillara.exe` and `SDL2.dll`; all three files must be together when running the custom executable on Windows. The user confirmed audio works with this runtime set.
+ - Crash handling now writes `VanillaRA-crash.log` and protects `TechnoClass::Fire_At` from incomplete weapon data. `PillboxShot` and the custom `TurretAP` warhead are registered in the engine.
++- The Dec. 2 crash dump traced the fault to help-text rendering: a missing string-table entry was passed to the formatter. The base `CONQUER.ENG` has 522 entries, while the test package's `EXPAND3.MIX` table has 556, including expansion text IDs such as `TXT_MECHANIC` (540). Bootstrap now loads that archive when present, before the base text table. The rebuilt executable is in `VanillaRA-Windows-Test-New/vanillara.exe`; a Windows skirmish retest is still needed.
++- Projectile wall collision now lets all shots pass through walls owned by their firing house, while stopping them at opposing or unowned walls. Non-wall obstacles retain their existing height behavior, and wall targeting/damage logic is unchanged. The updated test executable needs in-game verification.
++- Self-healing defensive buildings now heal to full strength; mobile self-healers retain the previous half-strength cap. Clicking a wall segment pins a health bar using its remaining damage stages, and clicking elsewhere clears it. The selected bar and wall artwork redraw when that wall takes damage. The latest executable for that change was copied to `VanillaRA-Windows-Test-New/vanillara.exe` (SHA-256 `a2bec21b36df3fdb829683b3150a0ec847032da5eaf1b1fc637f88947aea14cd`). Patch parsing/reverse-application checks and the Windows target build passed; in-game behavior still needs testing.
+ - The latest Windows test exited normally but logged `TechnoClass::Anti_Armor` and `TechnoClass::Fire_At` diagnostics for `TurretGun`. The `TurretAP` registration was added afterward; that build still needs a Windows test.
+-- Jedi rules use `[GNRL]`, base cost 1000, `BuildLimit=1`, and the `Sniper` weapon with an invisible projectile at range 1. The user wants a true close-range lightsaber melee attack, analogous to the built-in K9 behavior. That Jedi-specific engine behavior and matching swing animation have not been implemented.
++- The Jedi has its own appended `INFANTRY_JEDI` type registered as `[JEDI]`; `[GNRL]` is restored to the original Field Marshal rules. Jedi rules use the `Sniper` weapon with an invisible projectile at range 1, `Melee=yes`, and `GuardRange=5`; the engine applies damage directly to ground-level techno targets without creating a projectile. The package supplies `JEDI.SHP`. Melee infantry do not scatter or cower prone when hit. In Guard mode, the Jedi pursues targets within its configured guard range. Attack orders path to a reachable cell near the target using the full melee range, validate the destination cell's center against that range (including the exact boundary), refresh the destination if the target moves away, and clear the path when an attack starts. Melee weapon range includes a quarter-cell tolerance to prevent attack/movement oscillation at the one-cell boundary while keeping the Jedi on an adjacent cell. Eligible incoming enemy small-arms/AP bullets and non-explosive missiles are redirected toward their shooter within half a cell; arcing, dropping, cannon, explosive, incendiary, Tesla, and nuclear projectiles are excluded. Deflection creates a small spark. The Jedi explicitly bypasses the CounterStrike/Aftermath downshift gate so its appended type remains buildable without enabling other expansion units. The rebuilt package executable (`28276051ca4929c36508956918dc39513f18bdaa241bd98132bf53a2147ef00d`) imports SDL2/OpenAL; Windows in-game behavior still needs testing.
++- Defensive structures Pillbox, Camouflaged Pillbox, Gun Turret, AA Gun, Tesla Coil, Flame Turret, and SAM Site can be upgraded twice (base to Level 2 and Level 2 to Level 3). Selecting an owned eligible structure displays a green up-arrow button above its health bar; click it to purchase the next level. Each level adds 25% of base HP and damage, capped at 150%. Level 2 costs twice the structure's base cost, Level 3 costs four times base cost, with the house cost bias applied.
++- Production now queues items FIFO by factory category. Left-click enqueues up to five of an item (including the item currently in production); the sidebar shows queued counts. Right-click removes one matching queued item, or retains the original pause/cancel behavior if no matching queue entry exists. Once a queued building finishes, the next building starts immediately even if earlier completed buildings are still waiting for placement. While an earlier building awaits placement, the sidebar shows the ready output and the next building's progress separately. Factory relinking now clears stale associations in both sidebar implementations, preventing an old icon from placing the next queued structure. Clicking a different build icon while a completed building waits for placement enqueues the selected item rather than entering placement for the completed one. The Jedi costs 1,000 in base and Aftermath rules and has a per-player build limit of one, including production and queued items.
++- The updated Windows package executable was built successfully and copied to `VanillaRA-Windows-Test-New/vanillara.exe` (SHA-256 `92c8ea3e275dfdd0ff3fb4686e0e756fd52debda505434c53e2211b6a7160bb9`); the engine patch was regenerated from the modified source and reverse-application checked. No Windows gameplay test has been performed for these queue or upgrade changes.
+ - The full game installation, MIX archives, maps, and other local game assets were not committed. They must come from the user's legitimate game installation; a fresh Codespace will not contain them and cannot run the complete game from the repository alone.
+ 
+ ### Resume from this checkpoint
+@@ -27,7 +34,7 @@ The user wants a separate custom engine for local skirmishes, eventually adding:
+ 
+ - A Jedi dodge/roll when threatened by vehicle crush.
+ - Projectile deflection.
+-- A turret projectile that temporarily slows enemies.
++- Turrets and pillboxes with extra HP, self-healing, and the ability to shoot over walls. No slow effect is intended.
+ 
+ The user approved continuing with the original Red Alert engine, limiting the target to local skirmish, and disabling sound if needed. Do not modify the installed game or overwrite the user's existing changes in `Red Alert Skirmish/rules.ini` and `Red Alert Skirmish/aftrmath.ini`.
+ 
+@@ -91,7 +98,7 @@ EA's archived README says the Win32 source does not fully compile and lists lega
+ 
+ 1. Verify the isolated clone and checkpoint patch still exist.
+ 2. Continue the local-only build in the clone: resolve remaining compatibility errors, omit unneeded network/video/audio dependencies, and adapt the build process without changing the original checkout.
+-3. Build and test the complete engine before implementing the Jedi roll, projectile deflection, or slow effect.
++3. Build and test the complete engine before implementing the Jedi roll or projectile deflection.
+ 4. Keep the two existing Jedi rules edits in the game workspace intact.
+ 
+ ## Paused checkpoint
+diff --git a/VanillaRA-Engine/redalert/building.cpp b/VanillaRA-Engine/redalert/building.cpp
+index 0d42667..30f4a4e 100644
+--- a/VanillaRA-Engine/redalert/building.cpp
++++ b/VanillaRA-Engine/redalert/building.cpp
+@@ -1684,6 +1684,7 @@ BuildingClass::BuildingClass(StructType type, HousesType house)
+     , WhomToRepay(TARGET_NONE)
+     , AnimToTrack(TARGET_NONE)
+     , LastStrength(0)
++    , UpgradeLevel(0)
+     , PlacementDelay(0)
+ {
+     House->Tracking_Add(this);
+@@ -2752,7 +2753,7 @@ void BuildingClass::Repair(int control)
+     */
+     VocType soundid = VOC_NONE;
+     if (IsRepairing) {
+-        if (Strength == Class->MaxStrength) {
++        if (Strength == Max_Strength()) {
+             soundid = VOC_SCOLD;
+         } else {
+             soundid = VOC_CLICK;
+@@ -5021,11 +5022,57 @@ int BuildingClass::Power_Output(void) const
+     assert(IsActive);
+ 
+     if (Class->Power) {
+-        return (Class->Power * fixed(LastStrength, Class->MaxStrength));
++        return (Class->Power * fixed(LastStrength, Max_Strength()));
+     }
+     return (0);
+ }
+ 
++int BuildingClass::Max_Strength(void) const
++{
++    return (Class->MaxStrength * (100 + 25 * UpgradeLevel)) / 100;
++}
++
++bool BuildingClass::Can_Upgrade(void) const
++{
++    switch (Class->Type) {
++    case STRUCT_PILLBOX:
++    case STRUCT_CAMOPILLBOX:
++    case STRUCT_TURRET:
++    case STRUCT_AAGUN:
++    case STRUCT_TESLA:
++    case STRUCT_FLAME_TURRET:
++    case STRUCT_SAM:
++        return UpgradeLevel < 2;
++    default:
++        return false;
++    }
++}
++
++int BuildingClass::Upgrade_Cost(void) const
++{
++    if (!Can_Upgrade())
++        return 0;
++
++    int multiplier = UpgradeLevel == 0 ? 2 : 4;
++    return Class->Cost * multiplier * House->CostBias;
++}
++
++bool BuildingClass::Upgrade(void)
++{
++    if (!Can_Upgrade())
++        return false;
++
++    int cost = Upgrade_Cost();
++    if (House->Available_Money() < cost)
++        return false;
++
++    House->Spend_Money(cost);
++    UpgradeLevel++;
++    Strength = min(Max_Strength(), Strength + Class->MaxStrength / 4);
++    Mark(MARK_CHANGE_REDRAW);
++    return true;
++}
++
+ /***********************************************************************************************
+  * BuildingClass::Detach -- Handles target removal from the game system.                       *
+  *                                                                                             *
+@@ -5489,10 +5536,10 @@ void BuildingClass::Read_INI(CCINIClass& ini)
+ 
+                     if (b->Unlimbo(Cell_Coord(cell), facing)) {
+                         strength = min(strength, 0x100);
+-                        strength = (int)b->Class->MaxStrength * fixed(strength, 256); // Cast to (int). ST - 5/8/2019
++                        strength = b->Max_Strength() * fixed(strength, 256);
+                         b->Strength = strength;
+-                        if (b->Strength > b->Class->MaxStrength - 3)
+-                            b->Strength = b->Class->MaxStrength;
++                        if (b->Strength > b->Max_Strength() - 3)
++                            b->Strength = b->Max_Strength();
+                         b->IsALemon = false;
+                     } else {
+ 
+@@ -5870,8 +5917,8 @@ void BuildingClass::Repair_AI(void)
+             House->Spend_Money(cost);
+             Strength += step;
+ 
+-            if (Strength >= Class->MaxStrength) {
+-                Strength = Class->MaxStrength;
++            if (Strength >= Max_Strength()) {
++                Strength = Max_Strength();
+                 IsRepairing = false;
+             }
+         } else {
+diff --git a/VanillaRA-Engine/redalert/building.h b/VanillaRA-Engine/redalert/building.h
+index e8336d0..a6f1438 100644
+--- a/VanillaRA-Engine/redalert/building.h
++++ b/VanillaRA-Engine/redalert/building.h
+@@ -193,6 +193,7 @@ public:
+     **	discrepancy, then the owner power is adjusted accordingly.
+     */
+     int LastStrength;
++    int UpgradeLevel;
+ 
+     /*
+     ** This is a target id of an animation we're keeping track of.  Examples
+@@ -275,6 +276,10 @@ public:
+     virtual short const* Overlap_List(bool redraw = false) const;
+     int Shape_Number(void) const;
+     int Power_Output(void) const;
++    int Max_Strength(void) const;
++    int Upgrade_Cost(void) const;
++    bool Can_Upgrade(void) const;
++    bool Upgrade(void);
+     CELL Check_Point(CheckPointType cp) const;
+ 
+     /*
+diff --git a/VanillaRA-Engine/redalert/bullet.cpp b/VanillaRA-Engine/redalert/bullet.cpp
+index 9a600af..85c5215 100644
+--- a/VanillaRA-Engine/redalert/bullet.cpp
++++ b/VanillaRA-Engine/redalert/bullet.cpp
+@@ -93,6 +93,106 @@ BulletClass::BulletClass(BulletType id,
+     Height = FLIGHT_LEVEL;
+ }
+ 
++bool BulletClass::Try_Deflect(COORDINATE start, COORDINATE end)
++{
++    if (Payback == NULL || !Payback->House || Class->IsArcing || Class->IsDropping) {
++        return (false);
++    }
++
++    switch (Class->Type) {
++    case BULLET_INVISIBLE:
++    case BULLET_ACK:
++    case BULLET_HEAT_SEEKER:
++    case BULLET_LASER_GUIDED:
++    case BULLET_AAMISSILE:
++    case BULLET_PILLBOX_SHOT:
++        break;
++
++    default:
++        return (false);
++    }
++
++    switch (Warhead) {
++    case WARHEAD_SA:
++    case WARHEAD_AP:
++    case WARHEAD_HOLLOW_POINT:
++        break;
++
++    default:
++        return (false);
++    }
++
++    int start_x = Coord_X(start);
++    int start_y = Coord_Y(start);
++    long long delta_x = (long long)Coord_X(end) - start_x;
++    long long delta_y = (long long)Coord_Y(end) - start_y;
++    long long length_squared = delta_x * delta_x + delta_y * delta_y;
++    long long best_progress = 0;
++    long long best_x = 0;
++    long long best_y = 0;
++    InfantryClass* deflector = NULL;
++    const int radius = CELL_LEPTON_W / 2;
++    const long long radius_squared = (long long)radius * radius;
++
++    for (int index = 0; index < Infantry.Count(); index++) {
++        InfantryClass* infantry = Infantry.Ptr(index);
++        if (infantry == NULL || !infantry->IsActive || infantry->IsInLimbo || infantry->Strength == 0
++            || infantry->Height != 0 || !infantry->Techno_Type_Class()->IsMelee || !infantry->House
++            || Payback->House->Is_Ally(infantry->House)) {
++            continue;
++        }
++
++        COORDINATE center = infantry->Center_Coord();
++        long long relative_x = (long long)Coord_X(center) - start_x;
++        long long relative_y = (long long)Coord_Y(center) - start_y;
++        long long progress = 0;
++        if (length_squared != 0) {
++            progress = relative_x * delta_x + relative_y * delta_y;
++            if (progress < 0) {
++                progress = 0;
++            } else if (progress > length_squared) {
++                progress = length_squared;
++            }
++        }
++
++        long long closest_x = start_x;
++        long long closest_y = start_y;
++        if (length_squared != 0) {
++            closest_x += delta_x * progress / length_squared;
++            closest_y += delta_y * progress / length_squared;
++        }
++
++        long long offset_x = (long long)Coord_X(center) - closest_x;
++        long long offset_y = (long long)Coord_Y(center) - closest_y;
++        long long distance_squared = offset_x * offset_x + offset_y * offset_y;
++        if (distance_squared <= radius_squared && (deflector == NULL || progress < best_progress)) {
++            deflector = infantry;
++            best_progress = progress;
++            best_x = closest_x;
++            best_y = closest_y;
++        }
++    }
++
++    if (deflector == NULL) {
++        return (false);
++    }
++
++    TARGET shooter = Payback->As_Target();
++    if (!Target_Legal(shooter)) {
++        return (false);
++    }
++
++    Coord = XY_Coord((LEPTON)best_x, (LEPTON)best_y);
++    Payback = deflector;
++    TarCom = shooter;
++    COORDINATE target_coord = ::As_Coord(TarCom);
++    PrimaryFacing.Set(::Direction(Coord, target_coord));
++    int range = (MaxSpeed > 0) ? (::Distance(target_coord, Coord) / MaxSpeed) + 4 : 0xFF;
++    Arm_Fuse(Coord, target_coord, range, Class->Arming);
++    new AnimClass(ANIM_TWINKLE1, Coord);
++    return (true);
++}
++
+ /***********************************************************************************************
+  * BulletClass::~BulletClass -- Destructor for bullet objects.                                 *
+  *                                                                                             *
+@@ -353,6 +453,7 @@ void BulletClass::AI(void)
+     assert(IsActive);
+ 
+     COORDINATE coord;
++    COORDINATE old_coord;
+ 
+     ObjectClass::AI();
+ 
+@@ -381,6 +482,7 @@ void BulletClass::AI(void)
+     **	and direction.
+     */
+     coord = Coord;
++    old_coord = coord;
+     if (Class->IsFlameEquipped) {
+         if (IsToAnimate) {
+             if (stricmp(Class->GraphicName, "FB1") == 0) {
+@@ -485,6 +587,9 @@ void BulletClass::AI(void)
+         if (!forced) {
+             forced = Is_Forced_To_Explode(Coord);
+         }
++        if (!forced) {
++            Try_Deflect(old_coord, Coord);
++        }
+ 
+         /*
+         **	If the bullet is not to explode, then perform normal flight
+@@ -786,6 +891,10 @@ bool BulletClass::Unlimbo(COORDINATE coord, DirType dir)
+         **	location and dispense with the actual flight.
+         */
+         if (MaxSpeed == MPH_LIGHT_SPEED && Class->IsInvisible) {
++            if (Try_Deflect(coord, tcoord)) {
++                tcoord = ::As_Coord(TarCom);
++                dir = ::Direction(Coord, tcoord);
++            }
+             Coord = tcoord;
+         }
+ 
+@@ -957,9 +1066,18 @@ bool BulletClass::Is_Forced_To_Explode(COORDINATE& coord) const
+     /*
+     **	Check for impact on a wall or other high obstacle.
+     */
+-    if (!Class->IsHigh && cellptr->Overlay != OVERLAY_NONE && OverlayTypeClass::As_Reference(cellptr->Overlay).IsHigh) {
+-        coord = Cell_Coord(Coord_Cell(coord));
+-        return (true);
++    if (cellptr->Overlay != OVERLAY_NONE) {
++        OverlayTypeClass const& overlay = OverlayTypeClass::As_Reference(cellptr->Overlay);
++        bool blocked_by_wall =
++            overlay.IsWall
++            && (!Payback || !Payback->House || !Payback->House->Class
++                || cellptr->Owner != Payback->House->Class->House);
++        bool blocked_by_obstacle = !Class->IsHigh && overlay.IsHigh && !overlay.IsWall;
++
++        if (blocked_by_obstacle || blocked_by_wall) {
++            coord = Cell_Coord(Coord_Cell(coord));
++            return (true);
++        }
+     }
+ 
+     /*
+diff --git a/VanillaRA-Engine/redalert/bullet.h b/VanillaRA-Engine/redalert/bullet.h
+index e936735..f4f2637 100644
+--- a/VanillaRA-Engine/redalert/bullet.h
++++ b/VanillaRA-Engine/redalert/bullet.h
+@@ -139,6 +139,8 @@ public:
+     unsigned IsInaccurate : 1;
+ 
+ private:
++    bool Try_Deflect(COORDINATE start, COORDINATE end);
++
+     // Crude animation flag.
+     unsigned IsToAnimate : 1;
+ 
+diff --git a/VanillaRA-Engine/redalert/cell.cpp b/VanillaRA-Engine/redalert/cell.cpp
+index 3f1c7f1..cdc7901 100644
+--- a/VanillaRA-Engine/redalert/cell.cpp
++++ b/VanillaRA-Engine/redalert/cell.cpp
+@@ -1820,6 +1820,7 @@ int CellClass::Reduce_Wall(int damage)
+                     }
+                     return (true);
+                 }
++                Redraw_Objects();
+             }
+         }
+     }
+@@ -2689,7 +2690,8 @@ bool CellClass::Goodie_Check(FootClass* object)
+                 ObjectClass* obj = Logic[index];
+ 
+                 if (obj && object->Is_Techno() && object->House->Class->House == obj->Owner()) {
+-                    obj->Strength = obj->Class_Of().MaxStrength;
++                    obj->Strength =
++                        obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
+                 }
+             }
+             break;
+diff --git a/VanillaRA-Engine/redalert/defines.h b/VanillaRA-Engine/redalert/defines.h
+index a4e6747..9907465 100644
+--- a/VanillaRA-Engine/redalert/defines.h
++++ b/VanillaRA-Engine/redalert/defines.h
+@@ -1573,6 +1573,8 @@ typedef enum InfantryType : char
+     INFANTRY_MECHANIC,
+ #endif
+ 
++    INFANTRY_JEDI, // Jedi Knight
++
+     INFANTRY_COUNT,
+     INFANTRY_FIRST = 0
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+diff --git a/VanillaRA-Engine/redalert/display.cpp b/VanillaRA-Engine/redalert/display.cpp
+index d328d82..456ca42 100644
+--- a/VanillaRA-Engine/redalert/display.cpp
++++ b/VanillaRA-Engine/redalert/display.cpp
+@@ -180,6 +180,7 @@ DisplayClass::DisplayClass(void)
+     , IsRubberBand(false)
+     , IsTentative(false)
+     , IsShadowPresent(false)
++    , SelectedWallCell(-1)
+     , BandX(0)
+     , BandY(0)
+     , NewX(0)
+@@ -278,6 +279,7 @@ void DisplayClass::Init_Clear(void)
+     IsRubberBand = false;
+     IsTentative = false;
+     IsSellMode = false;
++    SelectedWallCell = -1;
+ 
+     /*
+     ** Empty all the display's layers
+@@ -1753,24 +1755,20 @@ bool DisplayClass::Coord_To_Pixel(COORDINATE coord, int& x, int& y) const
+ #else
+ bool DisplayClass::Coord_To_Pixel(COORDINATE coord, int& x, int& y) const
+ {
+-    if (coord) {
+-        int xtac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(TacticalCoord)));
+-        int xoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(coord)));
+-
+-        xoff = (xoff + EDGE_ZONE) - xtac;
+-        if ((unsigned)xoff <= (unsigned)(TacLeptonWidth + EDGE_ZONE * 2)) {
+-            int ytac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(TacticalCoord)));
+-            int yoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(coord)));
+-
+-            yoff = (yoff + EDGE_ZONE) - ytac;
+-            if ((unsigned)yoff <= (unsigned)(TacLeptonHeight + EDGE_ZONE * 2)) {
+-                x = Lepton_To_Pixel(xoff) - CELL_PIXEL_W * 2;
+-                y = Lepton_To_Pixel(yoff) - CELL_PIXEL_H * 2;
+-                return (true);
+-            }
+-        }
+-    }
+-    return (false);
++    int xtac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(TacticalCoord)));
++    int xoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_X(coord)));
++
++    xoff = (xoff + EDGE_ZONE) - xtac;
++    int ytac = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(TacticalCoord)));
++    int yoff = Pixel_To_Lepton(Lepton_To_Pixel(Coord_Y(coord)));
++
++    yoff = (yoff + EDGE_ZONE) - ytac;
++
++    x = Lepton_To_Pixel(xoff) - CELL_PIXEL_W * 2;
++    y = Lepton_To_Pixel(yoff) - CELL_PIXEL_H * 2;
++
++    return (coord && (unsigned)xoff <= (unsigned)(TacLeptonWidth + EDGE_ZONE * 2)
++            && (unsigned)yoff <= (unsigned)(TacLeptonHeight + EDGE_ZONE * 2));
+ }
+ #endif
+ 
+@@ -2231,6 +2229,75 @@ void DisplayClass::Draw_It(bool forced)
+             BStart(BENCH_SHROUD);
+             Redraw_Shadow();
+             BEnd(BENCH_SHROUD);
++
++            if (SelectedWallCell >= 0) {
++                CellClass const& selected_wall = (*this)[SelectedWallCell];
++                if (selected_wall.Overlay == OVERLAY_NONE
++                    || !OverlayTypeClass::As_Reference(selected_wall.Overlay).IsWall) {
++                    SelectedWallCell = -1;
++                } else {
++                    OverlayTypeClass const& wall = OverlayTypeClass::As_Reference(selected_wall.Overlay);
++                    int x, y;
++                    if (wall.DamageLevels > 0 && Coord_To_Pixel(Cell_Coord(SelectedWallCell), x, y)) {
++                        GraphicViewPortClass draw_window(LogicPage->Get_Graphic_Buffer(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWX]
++                                                             + LogicPage->Get_XPos(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWY]
++                                                             + LogicPage->Get_YPos(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWWIDTH],
++                                                         WindowList[WINDOW_TACTICAL][WINDOWHEIGHT]);
++                        int width = CELL_PIXEL_W;
++                        int xx = x - width / 2;
++                        int yy = y - CELL_PIXEL_H / 2;
++                        int damage_level = min((int)(selected_wall.OverlayData >> 4), wall.DamageLevels);
++                        fixed ratio = fixed(wall.DamageLevels - damage_level, wall.DamageLevels);
++                        int pwidth = Bound((width - 2) * ratio, 1, width - 2);
++                        int color = LTGREEN;
++                        if (ratio <= Rule.ConditionYellow) {
++                            color = YELLOW;
++                        }
++                        if (ratio <= Rule.ConditionRed) {
++                            color = RED;
++                        }
++
++                        draw_window.Remap(xx + 1, yy + 1, width - 1, 2, Map.FadingShade);
++                        draw_window.Draw_Rect(xx, yy, xx + width - 1, yy + 3, BLACK);
++                        draw_window.Fill_Rect(xx + 1, yy + 1, xx + pwidth, yy + 2, color);
++                    }
++                }
++            }
++
++            for (int index = 0; index < CurrentObject.Count(); index++) {
++                if (CurrentObject[index]->What_Am_I() == RTTI_BUILDING) {
++                    BuildingClass const* building = (BuildingClass const*)CurrentObject[index];
++                    int button_x, button_y, button_width, button_height;
++                    if (Upgrade_Button_Bounds(building, button_x, button_y, button_width, button_height)) {
++                        GraphicViewPortClass draw_window(LogicPage->Get_Graphic_Buffer(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWX]
++                                                             + LogicPage->Get_XPos(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWY]
++                                                             + LogicPage->Get_YPos(),
++                                                         WindowList[WINDOW_TACTICAL][WINDOWWIDTH],
++                                                         WindowList[WINDOW_TACTICAL][WINDOWHEIGHT]);
++                        int center_x = button_x + button_width / 2;
++                        int arrow_head_height = 5 * RESFACTOR;
++                        int arrow_head_half_width = button_width / 2 - RESFACTOR;
++                        for (int row = 0; row < arrow_head_height; row++) {
++                            int half_width = row * arrow_head_half_width / (arrow_head_height - 1);
++                            draw_window.Fill_Rect(center_x - half_width,
++                                                  button_y + row,
++                                                  center_x + half_width,
++                                                  button_y + row,
++                                                  LTGREEN);
++                        }
++                        draw_window.Fill_Rect(center_x - RESFACTOR,
++                                              button_y + arrow_head_height,
++                                              center_x + RESFACTOR,
++                                              button_y + button_height - 1,
++                                              LTGREEN);
++                    }
++                }
++            }
+         }
+         HidPage.Unlock();
+ 
+@@ -2270,6 +2337,34 @@ void DisplayClass::Draw_It(bool forced)
+     }
+ }
+ 
++bool DisplayClass::Upgrade_Button_Bounds(BuildingClass const* building,
++                                         int& x,
++                                         int& y,
++                                         int& width,
++                                         int& height) const
++{
++    if (building == NULL || !building->Is_Selected_By_Player()
++        || building->Owner() != PlayerPtr->Class->House || !building->Can_Upgrade()) {
++        return false;
++    }
++
++    int center_x, center_y;
++    if (!Coord_To_Pixel(building->Center_Coord(), center_x, center_y))
++        return false;
++
++    int building_width, building_height;
++    building->Class->Dimensions(building_width, building_height);
++    if (building->Class->Type == STRUCT_BARRACKS) {
++        center_y -= 5;
++    }
++
++    width = 12 * RESFACTOR;
++    height = 10 * RESFACTOR;
++    x = center_x - width / 2;
++    y = center_y - building_height / 2 - height - RESFACTOR;
++    return true;
++}
++
+ /***********************************************************************************************
+  * DisplayClass::Redraw_Icons -- Draws all terrain icons necessary.                            *
+  *                                                                                             *
+@@ -3821,6 +3916,42 @@ void DisplayClass::Mouse_Left_Up(CELL cell, bool shadow, ObjectClass* object, Ac
+  *=============================================================================================*/
+ void DisplayClass::Mouse_Left_Release(CELL cell, int x, int y, ObjectClass* object, ActionType action, bool wsmall)
+ {
++    if (!PendingObjectPtr && !IsRubberBand) {
++        for (int index = 0; index < CurrentObject.Count(); index++) {
++            if (CurrentObject[index]->What_Am_I() == RTTI_BUILDING) {
++                BuildingClass* building = (BuildingClass*)CurrentObject[index];
++                int button_x, button_y, button_width, button_height;
++                if (Upgrade_Button_Bounds(building, button_x, button_y, button_width, button_height)
++                    && x >= button_x && x < button_x + button_width && y >= button_y
++                    && y < button_y + button_height) {
++                    if (building->Upgrade()) {
++                        Sound_Effect(VOC_CLICK, building->Coord);
++                    } else {
++                        Sound_Effect(VOC_SCOLD, building->Coord);
++                    }
++                    return;
++                }
++            }
++        }
++    }
++
++    CELL selected_wall = -1;
++    if (!PendingObjectPtr && !IsRubberBand && cell >= 0 && cell < MAP_CELL_TOTAL
++        && (*this)[cell].Overlay != OVERLAY_NONE
++        && OverlayTypeClass::As_Reference((*this)[cell].Overlay).IsWall) {
++        selected_wall = cell;
++    }
++
++    if (SelectedWallCell != selected_wall) {
++        if (SelectedWallCell >= 0) {
++            (*this)[SelectedWallCell].Redraw_Objects();
++        }
++        SelectedWallCell = selected_wall;
++        if (SelectedWallCell >= 0) {
++            (*this)[SelectedWallCell].Redraw_Objects();
++        }
++    }
++
+     if (PendingObjectPtr) {
+         /*
+         **	Try to place the pending object onto the map.
+diff --git a/VanillaRA-Engine/redalert/display.h b/VanillaRA-Engine/redalert/display.h
+index c8ed7a3..3b6b68b 100644
+--- a/VanillaRA-Engine/redalert/display.h
++++ b/VanillaRA-Engine/redalert/display.h
+@@ -39,6 +39,8 @@
+ #include "gadget.h"
+ #include "layer.h"
+ 
++class BuildingClass;
++
+ #define ICON_PIXEL_W  24
+ #define ICON_PIXEL_H  24
+ #define ICON_LEPTON_W 256
+@@ -270,6 +272,8 @@ public:
+     SpecialWeaponType IsTargettingMode;
+ 
+ protected:
++    bool Upgrade_Button_Bounds(BuildingClass const* building, int& x, int& y, int& width, int& height) const;
++
+     /*
+     **	If it is currently in rubber band mode (multi unit selection), then this
+     **	flag will be true. While in such a mode, normal input is preempted while
+@@ -318,6 +322,7 @@ private:
+     **	will be skipped since it would perform no function.
+     */
+     unsigned IsShadowPresent : 1;
++    CELL SelectedWallCell;
+ 
+     /*
+     **	Rubber band mode consists of stretching a box from the anchor point (specified
+diff --git a/VanillaRA-Engine/redalert/dllinterface.cpp b/VanillaRA-Engine/redalert/dllinterface.cpp
+index 9965cb0..d643bb8 100644
+--- a/VanillaRA-Engine/redalert/dllinterface.cpp
++++ b/VanillaRA-Engine/redalert/dllinterface.cpp
+@@ -3446,7 +3446,8 @@ void DLLExportClass::DLL_Draw_Intercept(int shape_number,
+ 
+         new_object.IsSelectable = object->Class_Of().IsSelectable;
+         new_object.IsSelectedMask = object->IsSelectedMask;
+-        new_object.MaxStrength = object->Class_Of().MaxStrength;
++        new_object.MaxStrength =
++            object->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)object)->Max_Strength() : object->Class_Of().MaxStrength;
+         new_object.Strength = object->Strength;
+         new_object.CellX = (CurrentDrawCount > 0) ? root_object.CellX : Cell_X(cell);
+         new_object.CellY = (CurrentDrawCount > 0) ? root_object.CellY : Cell_Y(cell);
+@@ -8287,7 +8288,8 @@ void DLLExportClass::Debug_Heal_Unit(int x, int y)
+     if (cellptr) {
+         ObjectClass* obj = cellptr->Cell_Object();
+         if (obj) {
+-            obj->Strength = obj->Class_Of().MaxStrength;
++            obj->Strength =
++                obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
+         } else {
+             if (cellptr->Overlay != OVERLAY_NONE) {
+                 OverlayTypeClass const* optr = &OverlayTypeClass::As_Reference(cellptr->Overlay);
+diff --git a/VanillaRA-Engine/redalert/event.cpp b/VanillaRA-Engine/redalert/event.cpp
+index ab298b0..6bc8f4e 100644
+--- a/VanillaRA-Engine/redalert/event.cpp
++++ b/VanillaRA-Engine/redalert/event.cpp
+@@ -604,7 +604,7 @@ void EventClass::Execute(void)
+     **	object type, the factory can be inferred.
+     */
+     case SUSPEND:
+-        Houses.Raw_Ptr(ID)->Suspend_Production(Data.Specific.Type);
++        Houses.Raw_Ptr(ID)->Suspend_Production(Data.Specific.Type, Data.Specific.ID);
+         break;
+ 
+     /*
+diff --git a/VanillaRA-Engine/redalert/factory.cpp b/VanillaRA-Engine/redalert/factory.cpp
+index 0e3d9ca..8804326 100644
+--- a/VanillaRA-Engine/redalert/factory.cpp
++++ b/VanillaRA-Engine/redalert/factory.cpp
+@@ -75,7 +75,9 @@ FactoryClass::FactoryClass(void)
+     , IsBlocked(false)
+     , Balance(0)
+     , OriginalBalance(0)
++    , QueueCount(0)
+     , Object(0)
++    , CompletedCount(0)
+     , SpecialItem(SPC_NONE)
+     , House(0)
+ {
+@@ -103,6 +105,14 @@ FactoryClass::~FactoryClass(void)
+     if (GameActive) {
+         Abandon();
+     }
++    for (int index = 0; index < CompletedCount; index++) {
++        TechnoClass* completed = CompletedObjects[index];
++        if (completed != NULL) {
++            completed->House->Refund_Money(completed->PurchasePrice);
++            delete completed;
++        }
++    }
++    CompletedCount = 0;
  }
  
  /***********************************************************************************************
-diff --git a/redalert/defines.h b/redalert/defines.h
-index 303d255..a4e6747 100644
---- a/redalert/defines.h
-+++ b/redalert/defines.h
-@@ -1325,6 +1325,8 @@ typedef enum BulletType : char
-     BULLET_GPS_SATELLITE,
-     BULLET_NUKE_UP,
-     BULLET_NUKE_DOWN,
-+    BULLET_TURRET_CANNON,
-+    BULLET_PILLBOX_SHOT,
+@@ -195,9 +205,13 @@ void FactoryClass::AI(void)
+ {
+     assert(Factories.ID(this) == ID);
  
-     BULLET_COUNT,
-     BULLET_FIRST = 0
-@@ -2667,6 +2669,7 @@ typedef enum WarheadType : char
- #ifdef FIXIT_CSII         //	checked - ajw 9/28/98
-     WARHEAD_MECHANICAL,   // repair weapon for vehicles
- #endif
-+    WARHEAD_TURRET_AP,    // Armor piercing warhead that does not damage walls.
-     WARHEAD_COUNT,
-     WARHEAD_FIRST = 0
- } WarheadType;
-diff --git a/redalert/externs.h b/redalert/externs.h
-index 7ca9684..36eb806 100644
---- a/redalert/externs.h
-+++ b/redalert/externs.h
-@@ -434,6 +434,9 @@ void Do_Vortex(int x, int y, int frame);
- extern int ReadyToQuit;          // Are we about to exit cleanly
- extern bool InDebugger;          // Are we being run from a debugger
- void Memory_Error_Handler(void); // Memory error handler function
-+#ifdef _WIN32
-+void VanillaRA_Log_Runtime_Diagnostic(char const* context, char const* item);
-+#endif
- #include "common/debugstring.h"
- #define WWDebugString(x) DBG_LOG(x)
- #ifndef REMASTER_BUILD
-diff --git a/redalert/house.cpp b/redalert/house.cpp
-index f1fd2c8..989c7e7 100644
---- a/redalert/house.cpp
-+++ b/redalert/house.cpp
-@@ -819,6 +819,15 @@ HouseStaticClass::HouseStaticClass(void)
-  *   10/23/1996 JLB : Hack to allow Tanya to both sides in multiplay.                          *
-  *   11/04/1996 JLB : Computer uses prerequisite record.                                       *
-  *=============================================================================================*/
-+static bool Is_Infantry_Build_Limit_Reached(HouseClass const& house, ObjectTypeClass const* type)
-+{
-+    if (type->What_Am_I() != RTTI_INFANTRYTYPE)
-+        return (false);
++    if (Object == NULL && SpecialItem == SPC_NONE && Has_Queued()) {
++        Start_Next();
++    }
 +
-+    InfantryTypeClass const& infantry = (InfantryTypeClass const&)*type;
-+    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) >= infantry.BuildLimit);
+     if (!IsSuspended && (Object != NULL || SpecialItem)) {
+         for (int index = 0; index < 1; index++) {
+-            if (!Has_Completed() && Graphic_Logic()) {
++            if (Object != NULL && Fetch_Stage() != STEP_COUNT && Graphic_Logic()) {
+                 IsDifferent = true;
+ 
+                 int cost = Cost_Per_Tick();
+@@ -229,6 +243,17 @@ void FactoryClass::AI(void)
+             }
+         }
+     }
++
++    if (Object != NULL && Object->What_Am_I() == RTTI_BUILDING && CompletedCount < MAX_QUEUE_ITEMS && Has_Queued()
++        && Fetch_Stage() == STEP_COUNT) {
++        CompletedObjects[CompletedCount++] = Object;
++        Object = NULL;
++        Set_Stage(0);
++        Set_Rate(0);
++        IsSuspended = true;
++        IsDifferent = true;
++        Start_Next();
++    }
+ }
+ 
+ /***********************************************************************************************
+@@ -348,6 +373,87 @@ bool FactoryClass::Set(TechnoTypeClass const& object, HouseClass& house)
+     return (Object != NULL);
+ }
+ 
++bool FactoryClass::Queue(RTTIType type, int id)
++{
++    if (QueueCount >= MAX_QUEUE_ITEMS || Queued_Count(type, id) >= MAX_QUEUED_PER_TYPE)
++        return false;
++
++    int total = Queued_Count(type, id);
++    if (Current_Matches(type, id))
++        total++;
++    if (total >= MAX_QUEUED_PER_TYPE)
++        return false;
++
++    QueueTypes[QueueCount] = type;
++    QueueIDs[QueueCount] = id;
++    QueueCount++;
++    IsDifferent = true;
++    return true;
 +}
 +
- bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
++bool FactoryClass::Remove_Queued(RTTIType type, int id)
++{
++    for (int index = 0; index < QueueCount; index++) {
++        if (QueueTypes[index] == type && QueueIDs[index] == id) {
++            for (int move = index; move + 1 < QueueCount; move++) {
++                QueueTypes[move] = QueueTypes[move + 1];
++                QueueIDs[move] = QueueIDs[move + 1];
++            }
++            QueueCount--;
++            IsDifferent = true;
++            return true;
++        }
++    }
++    return false;
++}
++
++int FactoryClass::Queued_Count(RTTIType type, int id) const
++{
++    int count = 0;
++    for (int index = 0; index < QueueCount; index++) {
++        if (QueueTypes[index] == type && QueueIDs[index] == id)
++            count++;
++    }
++    return count;
++}
++
++bool FactoryClass::Current_Matches(RTTIType type, int id) const
++{
++    return Object != NULL && Object->Techno_Type_Class()->What_Am_I() == type
++        && Object->Techno_Type_Class()->ID == id;
++}
++
++RTTIType FactoryClass::Queued_Type(void) const
++{
++    return QueueCount > 0 ? QueueTypes[0] : RTTI_NONE;
++}
++
++int FactoryClass::Queued_ID(void) const
++{
++    return QueueCount > 0 ? QueueIDs[0] : -1;
++}
++
++bool FactoryClass::Start_Next(void)
++{
++    assert(Factories.ID(this) == ID);
++
++    if (Object != NULL || SpecialItem != SPC_NONE || QueueCount == 0 || House == NULL)
++        return false;
++
++    TechnoTypeClass const* type = Fetch_Techno_Type(QueueTypes[0], QueueIDs[0]);
++    if (type == NULL || !Set(*type, *House))
++        return false;
++
++    for (int index = 0; index + 1 < QueueCount; index++) {
++        QueueTypes[index] = QueueTypes[index + 1];
++        QueueIDs[index] = QueueIDs[index + 1];
++    }
++    QueueCount--;
++    IsDifferent = true;
++    Start();
++    return true;
++}
++
+ /***********************************************************************************************
+  * FactoryClass::Set -- Fills a factory with an already completed object.                      *
+  *                                                                                             *
+@@ -428,7 +534,7 @@ bool FactoryClass::Start(void)
  {
-     assert(Houses.ID(this) == ID);
-@@ -831,6 +840,9 @@ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
-     if (((TechnoTypeClass const*)type)->Level == -1)
+     assert(Factories.ID(this) == ID);
+ 
+-    if ((Object || SpecialItem) && IsSuspended && !Has_Completed()) {
++    if ((Object || SpecialItem) && IsSuspended && Fetch_Stage() != STEP_COUNT) {
+         if (House->IsHuman || House->Available_Money() >= Cost_Per_Tick()) {
+             int time;
+ 
+@@ -545,6 +651,10 @@ bool FactoryClass::Has_Completed(void)
+ {
+     assert(Factories.ID(this) == ID);
+ 
++    if (CompletedCount > 0) {
++        return (true);
++    }
++
+     if (Object && Fetch_Stage() == STEP_COUNT) {
+         return (true);
+     }
+@@ -572,9 +682,33 @@ TechnoClass* FactoryClass::Get_Object(void) const
+ {
+     assert(Factories.ID(this) == ID);
+ 
++    if (CompletedCount > 0) {
++        return (CompletedObjects[0]);
++    }
++
+     return (Object);
+ }
+ 
++bool FactoryClass::Abandon_Completed(void)
++{
++    assert(Factories.ID(this) == ID);
++
++    if (CompletedCount <= 0)
++        return false;
++
++    TechnoClass* completed = CompletedObjects[0];
++    for (int index = 0; index + 1 < CompletedCount; index++) {
++        CompletedObjects[index] = CompletedObjects[index + 1];
++    }
++    CompletedObjects[--CompletedCount] = NULL;
++    if (completed != NULL) {
++        completed->House->Refund_Money(completed->PurchasePrice);
++        delete completed;
++    }
++    IsDifferent = true;
++    return true;
++}
++
+ /***************************************************************************
+  * FactoryClass::Get_Special_Item -- gets factory spc prod item            *
+  *                                                                         *
+@@ -641,6 +775,15 @@ bool FactoryClass::Completed(void)
+ {
+     assert(Factories.ID(this) == ID);
+ 
++    if (CompletedCount > 0) {
++        for (int index = 0; index + 1 < CompletedCount; index++) {
++            CompletedObjects[index] = CompletedObjects[index + 1];
++        }
++        CompletedObjects[--CompletedCount] = NULL;
++        IsDifferent = true;
++        return (true);
++    }
++
+     if (Object && Fetch_Stage() == STEP_COUNT) {
+         Object = NULL;
+         IsSuspended = true;
+diff --git a/VanillaRA-Engine/redalert/factory.h b/VanillaRA-Engine/redalert/factory.h
+index ea9dcff..e68ddae 100644
+--- a/VanillaRA-Engine/redalert/factory.h
++++ b/VanillaRA-Engine/redalert/factory.h
+@@ -40,6 +40,12 @@
+ class FactoryClass : private StageClass
+ {
+ public:
++    enum
++    {
++        MAX_QUEUE_ITEMS = 375,
++        MAX_QUEUED_PER_TYPE = 5
++    };
++
+     RTTIType RTTI;
+     int ID;
+ 
+@@ -77,6 +83,22 @@ public:
+     };
+     bool Set(TechnoTypeClass const& object, HouseClass& house);
+     bool Set(int const& type, HouseClass& house);
++    bool Queue(RTTIType type, int id);
++    bool Remove_Queued(RTTIType type, int id);
++    bool Abandon_Completed(void);
++    int Queued_Count(RTTIType type, int id) const;
++    bool Current_Matches(RTTIType type, int id) const;
++    TechnoClass* Get_Production_Object(void) const
++    {
++        return (Object);
++    };
++    bool Has_Queued(void) const
++    {
++        return QueueCount > 0;
++    }
++    RTTIType Queued_Type(void) const;
++    int Queued_ID(void) const;
++    bool Start_Next(void);
+     bool Start(void);
+     bool Suspend(void);
+     int Completion(void);
+@@ -154,12 +176,18 @@ private:
+     int Balance;
+     int OriginalBalance;
+ 
++    RTTIType QueueTypes[MAX_QUEUE_ITEMS];
++    int QueueIDs[MAX_QUEUE_ITEMS];
++    int QueueCount;
++
+     /*
+     **	This is the object that is being produced. It is held in a state of limbo while
+     **	undergoing production. Since the object is created at the time production is
+     **	started, it is always available when production completes.
+     */
+     TechnoClass* Object;
++    TechnoClass* CompletedObjects[MAX_QUEUE_ITEMS];
++    int CompletedCount;
+ 
+     /*
+     **	If the factory is not producing an object and is instead producing
+diff --git a/VanillaRA-Engine/redalert/foot.cpp b/VanillaRA-Engine/redalert/foot.cpp
+index f31f0d8..85901a6 100644
+--- a/VanillaRA-Engine/redalert/foot.cpp
++++ b/VanillaRA-Engine/redalert/foot.cpp
+@@ -606,8 +606,11 @@ int FootClass::Mission_Guard(void)
+         }
+     }
+ 
+-    if (!Target_Something_Nearby(THREAT_RANGE)) {
++    bool has_target = Target_Something_Nearby(THREAT_RANGE);
++    if (!has_target) {
+         Random_Animate();
++    } else if (Techno_Type_Class()->IsMelee) {
++        Approach_Target();
+     }
+ 
+     int dtime = MissionControl[Mission].Normal_Delay();
+@@ -884,6 +887,11 @@ void FootClass::Approach_Target(void)
+     */
+     if (Target_Legal(TarCom)) {
+         int primary = What_Weapon_Should_I_Use(TarCom);
++        bool is_melee = Techno_Type_Class()->IsMelee;
++        bool needs_approach = !Target_Legal(NavCom);
++        if (is_melee && !needs_approach && NavCom != TarCom) {
++            needs_approach = ::Distance(::As_Coord(NavCom), ::As_Coord(TarCom)) > Weapon_Range(primary);
++        }
+ 
+         /*
+         **	If the target is too far away then head toward it.
+@@ -891,7 +899,7 @@ void FootClass::Approach_Target(void)
+         int maxrange = Weapon_Range(primary);
+         //		int maxrange = max(Weapon_Range(0), Weapon_Range(1));
+ 
+-        if (!Target_Legal(NavCom) && (!In_Range(TarCom, primary) || !IsLocked)) {
++        if (needs_approach && (!In_Range(TarCom, primary) || !IsLocked)) {
+             //		if (!Target_Legal(NavCom) && (Distance(TarCom) > maxrange || !IsLocked)) {
+ 
+             /*
+@@ -908,7 +916,9 @@ void FootClass::Approach_Target(void)
+             ** Adjust the max range of an infantry unit for where he is standing
+             ** in the room.
+             */
+-            maxrange -= 0x00B7;
++            if (!is_melee) {
++                maxrange -= 0x00B7;
++            }
+ #ifdef OBSOLETE
+             if (What_Am_I() == RTTI_INFANTRY) {
+                 maxrange -= 0x0111;
+@@ -937,9 +947,11 @@ void FootClass::Approach_Target(void)
+ 
+                 for (int index = 0; index < (sizeof(_angles) / sizeof(_angles[0])); index++) {
+                     trycoord = Coord_Move(tcoord, (DirType)(dir + _angles[index]), range);
++                    trycell = Coord_Cell(trycoord);
+ 
+-                    if (::Distance(trycoord, tcoord) < range) {
+-                        trycell = Coord_Cell(trycoord);
++                    bool within_range = is_melee ? ::Distance(Cell_Coord(trycell), tcoord) <= maxrange
++                                                 : ::Distance(trycoord, tcoord) < range;
++                    if (within_range) {
+                         if (Map.In_Radar(trycell)
+                             && Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed,
+                                                              false,
+@@ -963,7 +975,7 @@ void FootClass::Approach_Target(void)
+             **	Infantry always head towards the target since they can enter a cell
+             **	in range, but still not be able to hit the target if the spot is out of range.
+             */
+-            if (What_Am_I() == RTTI_INFANTRY) {
++            if (What_Am_I() == RTTI_INFANTRY && !is_melee) {
+                 Assign_Destination(TarCom);
+             } else if (found) {
+                 Assign_Destination(::As_Target(trycell));
+@@ -1484,7 +1496,7 @@ void FootClass::Per_Cell_Process(PCPType why)
+             }
+ 
+             if ((Mission == MISSION_RESCUE || Mission == MISSION_GUARD_AREA || Mission == MISSION_ATTACK
+-                 || Mission == MISSION_HUNT)
++                 || Mission == MISSION_HUNT || (Mission == MISSION_GUARD && Techno_Type_Class()->IsMelee))
+                 && inrange) {
+                 Assign_Destination(TARGET_NONE);
+                 Path[0] = FACING_NONE;
+diff --git a/VanillaRA-Engine/redalert/house.cpp b/VanillaRA-Engine/redalert/house.cpp
+index 989c7e7..e388d67 100644
+--- a/VanillaRA-Engine/redalert/house.cpp
++++ b/VanillaRA-Engine/redalert/house.cpp
+@@ -626,6 +626,7 @@ HouseClass::HouseClass(HousesType house)
+     , CurUnits(0)
+     , CurBuildings(0)
+     , CurInfantry(0)
++    , JediQuantity(0)
+     , CurVessels(0)
+     , CurAircraft(0)
+     , Tiberium(0)
+@@ -825,7 +826,9 @@ static bool Is_Infantry_Build_Limit_Reached(HouseClass const& house, ObjectTypeC
          return (false);
  
-+    if (Is_Infantry_Build_Limit_Reached(*this, type))
-+        return (false);
-+
- #ifdef FIXIT_CSII //	checked - ajw 9/28/98
-     /*
-     ** If this is a CounterStrike II-only unit, and we're playing a multiplayer
-@@ -2531,6 +2543,12 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
-     FactoryClass* fptr;
-     TechnoTypeClass const* tech = Fetch_Techno_Type(type, id);
+     InfantryTypeClass const& infantry = (InfantryTypeClass const&)*type;
+-    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) >= infantry.BuildLimit);
++    FactoryClass* factory = house.Fetch_Factory(RTTI_INFANTRYTYPE);
++    int queued = factory ? factory->Queued_Count(RTTI_INFANTRYTYPE, infantry.Type) : 0;
++    return (infantry.BuildLimit > 0 && house.QuantityI(infantry.Type) + queued >= infantry.BuildLimit);
+ }
  
-+    if (tech == NULL)
-+        return (PROD_CANT);
-+
-+    if (Is_Infantry_Build_Limit_Reached(*this, tech))
-+        return (PROD_CANT);
-+
+ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
+@@ -852,7 +855,8 @@ bool HouseClass::Can_Build(ObjectTypeClass const* type, HousesType house) const
+     if (!NewUnitsEnabled) {
+         switch (type->What_Am_I()) {
+         case RTTI_INFANTRYTYPE:
+-            if (((InfantryTypeClass*)type)->ID >= INFANTRY_RA_COUNT)
++            if (((InfantryTypeClass*)type)->ID >= INFANTRY_RA_COUNT
++                && ((InfantryTypeClass*)type)->ID != INFANTRY_JEDI)
+                 return (false);
+             break;
+         case RTTI_UNITTYPE:
+@@ -2551,13 +2555,22 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
+ 
      fptr = Fetch_Factory(type);
  
+-    /*
+-    **	If the house is already busy producing the requested object, then
+-    **	return with this failure code, unless we are restarting production.
+-    */
+     if (fptr != NULL) {
+-        if (fptr->Is_Building()) {
+-            return (PROD_CANT);
++        if (fptr->Get_Object() == NULL && fptr->Has_Queued()) {
++            fptr->Start_Next();
++        }
++
++        if (fptr->Current_Matches(type, id) && !fptr->Is_Building() && !fptr->Has_Completed()) {
++            result = true;
++        } else {
++            if (!fptr->Queue(type, id))
++                return (PROD_CANT);
++
++            if (PlayerPtr == this && !RunningAsDLL) {
++                Map.Column[0].Flag_To_Redraw();
++                Map.Column[1].Flag_To_Redraw();
++            }
++            return (PROD_OK);
+         }
+     } else {
+         fptr = new FactoryClass();
+@@ -2622,7 +2635,7 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id)
+  * HISTORY:                                                                                    *
+  *   05/08/1995 JLB : Created.                                                                 *
+  *=============================================================================================*/
+-ProdFailType HouseClass::Suspend_Production(RTTIType type)
++ProdFailType HouseClass::Suspend_Production(RTTIType type, int id)
+ {
+     assert(Houses.ID(this) == ID);
+ 
+@@ -2635,6 +2648,14 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type)
+     if (fptr == NULL)
+         return (PROD_CANT);
+ 
++    if (fptr->Remove_Queued(type, id)) {
++        if (PlayerPtr == this && !RunningAsDLL) {
++            Map.Column[0].Flag_To_Redraw();
++            Map.Column[1].Flag_To_Redraw();
++        }
++        return (PROD_OK);
++    }
++
      /*
-diff --git a/redalert/house.h b/redalert/house.h
-index 708451b..2fb35cc 100644
---- a/redalert/house.h
-+++ b/redalert/house.h
-@@ -997,7 +997,7 @@ public:
-             index -= UNIT_RA_COUNT;
-         return (UQuantity[index]);
+     **	Actually suspend the production.
+     */
+@@ -2670,7 +2691,7 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type)
+  * HISTORY:                                                                                    *
+  *   05/08/1995 JLB : Created.                                                                 *
+  *=============================================================================================*/
+-ProdFailType HouseClass::Abandon_Production(RTTIType type)
++ProdFailType HouseClass::Abandon_Production(RTTIType type, bool placement_complete)
+ {
+     assert(Houses.ID(this) == ID);
+ 
+@@ -2682,6 +2703,36 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type)
+     if (fptr == NULL)
+         return (PROD_CANT);
+ 
++    if (placement_complete) {
++        if (fptr->Get_Production_Object() == NULL && fptr->Has_Queued()) {
++            fptr->Start_Next();
++        }
++
++        TechnoClass* display_object = fptr->Get_Object();
++        RTTIType display_type =
++            display_object ? display_object->Techno_Type_Class()->What_Am_I() : fptr->Queued_Type();
++        int display_id = display_object ? display_object->Techno_Type_Class()->ID : fptr->Queued_ID();
++        if (display_type != RTTI_NONE && display_id >= 0) {
++            if (Session.Type == GAME_GLYPHX_MULTIPLAYER) {
++                if (IsHuman) {
++#ifdef REMASTER_BUILD
++                    Sidebar_Glyphx_Factory_Link(fptr->ID, display_type, display_id, this);
++#endif
++                }
++            } else if (PlayerPtr == this) {
++                Map.Factory_Link(fptr->ID, display_type, display_id);
++            }
++            return (PROD_OK);
++        }
++
++        if (PlayerPtr == this && !RunningAsDLL) {
++            Map.Abandon_Production(type, fptr->ID);
++        }
++        Set_Factory(type, NULL);
++        delete fptr;
++        return (PROD_OK);
++    }
++
+     /*
+     **	Tell the sidebar that it needs to be redrawn because of this.
+     */
+@@ -2716,7 +2767,34 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type)
+     /*
+     **	Abandon production of the object.
+     */
+-    fptr->Abandon();
++    if (fptr->Get_Production_Object() == NULL && fptr->Has_Completed()) {
++        fptr->Abandon_Completed();
++    } else {
++        fptr->Abandon();
++    }
++
++    if (fptr->Has_Queued() || fptr->Has_Completed()) {
++        if (fptr->Get_Production_Object() == NULL && fptr->Has_Queued()) {
++            fptr->Start_Next();
++        }
++
++        TechnoClass* display_object = fptr->Get_Object();
++        RTTIType queued_type = display_object ? display_object->Techno_Type_Class()->What_Am_I() : fptr->Queued_Type();
++        int queued_id = display_object ? display_object->Techno_Type_Class()->ID : fptr->Queued_ID();
++        if (queued_type != RTTI_NONE && queued_id >= 0) {
++            if (Session.Type == GAME_GLYPHX_MULTIPLAYER) {
++                if (IsHuman) {
++#ifdef REMASTER_BUILD
++                    Sidebar_Glyphx_Factory_Link(fptr->ID, queued_type, queued_id, this);
++#endif
++                }
++            } else if (PlayerPtr == this) {
++                Map.Factory_Link(fptr->ID, queued_type, queued_id);
++            }
++        }
++        return (PROD_OK);
++    }
++
+     Set_Factory(type, NULL);
+     delete fptr;
+ 
+@@ -3217,7 +3295,7 @@ bool HouseClass::Place_Object(RTTIType type, CELL cell)
+                     */
+                     factory->Set_Is_Blocked(false);
+                     factory->Completed();
+-                    Abandon_Production(type);
++                    Abandon_Production(type, true);
+ #ifdef REMASTER_BUILD
+                     /*
+                     ** Could be tied to an achievement. ST - 11/11/2019 11:56AM
+@@ -3282,7 +3360,7 @@ bool HouseClass::Place_Object(RTTIType type, CELL cell)
+                     builder->Transmit_Message(RADIO_HELLO, tech);
+                     if (tech->Unlimbo(Cell_Coord(cell))) {
+                         factory->Completed();
+-                        Abandon_Production(type);
++                        Abandon_Production(type, true);
+ 
+                         if (PlayerPtr == this) {
+                             Sound_Effect(VOC_PLACE_BUILDING_DOWN);
+@@ -6686,10 +6764,16 @@ void HouseClass::Tracking_Remove(TechnoClass const* techno)
+         if (!((InfantryClass*)techno)->IsTechnician) {
+             type = ((InfantryTypeClass const&)techno->Class_Of()).Type;
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+-            if (type >= INFANTRY_RA_COUNT)
+-                type -= INFANTRY_RA_COUNT;
+-#endif
++            if (type == INFANTRY_JEDI) {
++                JediQuantity--;
++            } else {
++                if (type >= INFANTRY_RA_COUNT)
++                    type -= INFANTRY_RA_COUNT;
++                IQuantity[type]--;
++            }
++#else
+             IQuantity[type]--;
++#endif
+         }
+         break;
+ 
+@@ -6771,10 +6855,14 @@ void HouseClass::Tracking_Add(TechnoClass const* techno)
+         infantry = ((InfantryTypeClass const&)techno->Class_Of()).Type;
+         if (!((InfantryClass*)techno)->IsTechnician) {
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+-            quant = infantry;
+-            if (quant >= INFANTRY_RA_COUNT)
+-                quant -= INFANTRY_RA_COUNT;
+-            IQuantity[quant]++;
++            if (infantry == INFANTRY_JEDI) {
++                JediQuantity++;
++            } else {
++                quant = infantry;
++                if (quant >= INFANTRY_RA_COUNT)
++                    quant -= INFANTRY_RA_COUNT;
++                IQuantity[quant]++;
++            }
+ #else
+             IQuantity[infantry]++;
+ #endif
+diff --git a/VanillaRA-Engine/redalert/house.h b/VanillaRA-Engine/redalert/house.h
+index 2fb35cc..952fa5f 100644
+--- a/VanillaRA-Engine/redalert/house.h
++++ b/VanillaRA-Engine/redalert/house.h
+@@ -423,6 +423,7 @@ public:
+     unsigned CurUnits;
+     unsigned CurBuildings;
+     unsigned CurInfantry;
++    int JediQuantity;
+     unsigned CurVessels;
+     unsigned CurAircraft;
+ 
+@@ -698,8 +699,8 @@ public:
+     ZoneType Which_Zone(CELL cell) const;
+     CELL Find_Cell_In_Zone(TechnoClass const* techno, ZoneType zone) const;
+     ProdFailType Begin_Production(RTTIType type, int id);
+-    ProdFailType Suspend_Production(RTTIType type);
+-    ProdFailType Abandon_Production(RTTIType type);
++    ProdFailType Suspend_Production(RTTIType type, int id);
++    ProdFailType Abandon_Production(RTTIType type, bool placement_complete = false);
+     bool Place_Object(RTTIType type, CELL cell);
+     bool Manual_Place(BuildingClass* builder, BuildingClass* object);
+     void Special_Weapon_AI(SpecialWeaponType id);
+@@ -999,6 +1000,8 @@ public:
      }
--    int QuantityI(int index)
-+    int QuantityI(int index) const
+     int QuantityI(int index) const
      {
++        if (index == INFANTRY_JEDI)
++            return (JediQuantity);
          if (index >= INFANTRY_RA_COUNT)
              index -= INFANTRY_RA_COUNT;
-@@ -1018,7 +1018,7 @@ public:
-     {
-         return (UQuantity[index]);
-     }
--    int QuantityI(int index)
-+    int QuantityI(int index) const
-     {
          return (IQuantity[index]);
-     }
-diff --git a/redalert/idata.cpp b/redalert/idata.cpp
-index 56fb431..4445fac 100644
---- a/redalert/idata.cpp
-+++ b/redalert/idata.cpp
-@@ -1064,6 +1064,7 @@ InfantryTypeClass::InfantryTypeClass(InfantryType type,
-     , IsDog(false)
-     , IsRemapOverride(is_remap_override)
-     , Type(type)
-+    , BuildLimit(0)
-     , Pip(pip)
-     , DoControls(control)
-     , DoControlsVirtual(virtual_control)
-@@ -1467,6 +1468,7 @@ bool InfantryTypeClass::Read_INI(CCINIClass& ini)
-         IsCapture = ini.Get_Bool(Name(), "Infiltrate", IsCapture);
-         IsBomber = ini.Get_Bool(Name(), "C4", IsBomber);
-         IsDog = ini.Get_Bool(Name(), "IsCanine", IsDog);
-+        BuildLimit = ini.Get_Int(Name(), "BuildLimit", BuildLimit);
-         if (IsBomber)
-             IsCapture = true;
-         if (IsDog)
-diff --git a/redalert/nulldlg.cpp b/redalert/nulldlg.cpp
-index 9455cdb..4cf46c7 100644
---- a/redalert/nulldlg.cpp
-+++ b/redalert/nulldlg.cpp
-@@ -1400,7 +1400,8 @@ int Com_Scenario_Dialog(bool skirmish)
-     int d_aiplayers_y = d_credits_y + d_credits_h;
+diff --git a/VanillaRA-Engine/redalert/idata.cpp b/VanillaRA-Engine/redalert/idata.cpp
+index 4445fac..38d15b0 100644
+--- a/VanillaRA-Engine/redalert/idata.cpp
++++ b/VanillaRA-Engine/redalert/idata.cpp
+@@ -706,6 +706,24 @@ static InfantryTypeClass const General(INFANTRY_GENERAL, // Infantry type number
+                                        0  // pointer to override remap table
+ );
  
-     int d_options_w = 106 * factor;
--    int d_options_h = (5 * 6 * factor) + 4 * factor;
-+    int option_rows = Session.Type == GAME_SKIRMISH ? 6 : 5;
-+    int d_options_h = (option_rows * 6 * factor) + 4 * factor;
-     int d_options_x = d_dialog_x + d_dialog_w - 149 * factor;
-     int d_options_y = d_scenariolist_y + d_scenariolist_h + d_margin1 - 2 * factor;
- 
-@@ -1633,10 +1634,10 @@ int Com_Scenario_Dialog(bool skirmish)
-     name_edt.Set_Text(namebuf, MPLAYER_NAME_MAX);
-     name_edt.Set_Color(&ColorRemaps[(Session.ColorIdx == PCOLOR_DIALOG_BLUE) ? PCOLOR_REALLY_BLUE : Session.ColorIdx]);
- 
--    for (HousesType house = HOUSE_USSR; house <= HOUSE_FRANCE; house++) {
-+    for (HousesType house = HOUSE_GREECE; house <= HOUSE_TURKEY; house++) {
-         housebtn.Add_Item(Text_String(HouseTypeClass::As_Reference(house).Full_Name()));
-     }
--    housebtn.Set_Selected_Index(Session.House - HOUSE_USSR);
-+    housebtn.Set_Selected_Index(Session.House - HOUSE_GREECE);
-     housebtn.Set_Read_Only(true);
- 
-     /*........................................................................
-@@ -1669,12 +1670,18 @@ int Com_Scenario_Dialog(bool skirmish)
-     optionlist.Add_Item(Text_String(TXT_CRATES));
-     optionlist.Add_Item(Text_String(TXT_SHADOW_REGROWS));
-     optionlist.Add_Item(Text_String(TXT_CAPTURE_THE_FLAG));
-+    if (Session.Type == GAME_SKIRMISH) {
-+        optionlist.Add_Item("Reveal Map");
-+    }
- 
-     optionlist.Check_Item(0, Session.Options.Bases);
-     optionlist.Check_Item(1, Session.Options.Tiberium);
-     optionlist.Check_Item(2, Session.Options.Goodies);
-     optionlist.Check_Item(3, Special.IsShadowGrow);
-     optionlist.Check_Item(4, Special.IsCaptureTheFlag);
-+    if (Session.Type == GAME_SKIRMISH) {
-+        optionlist.Check_Item(5, Session.Options.RevealMap);
-+    }
- 
-     countgauge.Set_Maximum(SessionClass::CountMax[Session.Options.Bases]
-                            - SessionClass::CountMin[Session.Options.Bases]);
-@@ -1982,7 +1989,7 @@ int Com_Scenario_Dialog(bool skirmish)
-             break;
- 
-         case (BUTTON_HOUSE | KN_BUTTON):
--            Session.House = HousesType(housebtn.Current_Index() + HOUSE_USSR);
-+            Session.House = HousesType(housebtn.Current_Index() + HOUSE_GREECE);
-             strcpy(Session.Handle, namebuf);
-             display = REDRAW_BACKGROUND;
-             transmit = true;
-@@ -2107,6 +2114,9 @@ int Com_Scenario_Dialog(bool skirmish)
-             Session.Options.Goodies = optionlist.Is_Checked(2);
-             Special.IsShadowGrow = optionlist.Is_Checked(3);
-             Special.IsCaptureTheFlag = optionlist.Is_Checked(4);
-+            if (Session.Type == GAME_SKIRMISH) {
-+                Session.Options.RevealMap = optionlist.Is_Checked(5);
-+            }
- 
-             transmit = true;
-             if (display < REDRAW_PARMS)
-diff --git a/redalert/rules.cpp b/redalert/rules.cpp
-index 544c0ac..be122e1 100644
---- a/redalert/rules.cpp
-+++ b/redalert/rules.cpp
-@@ -643,6 +643,7 @@ bool RulesClass::Heap_Maximums(CCINIClass& ini)
- #ifdef FIXIT_CSII //	checked - ajw 9/28/98
-     new WarheadTypeClass("Mechanical");
- #endif
-+    new WarheadTypeClass("TurretAP");
- 
-     Weapons.Set_Heap(WeaponMax);
-     new WeaponTypeClass("Colt45");
-diff --git a/redalert/scenario.cpp b/redalert/scenario.cpp
-index 3738c61..30e87c3 100644
---- a/redalert/scenario.cpp
-+++ b/redalert/scenario.cpp
-@@ -2634,6 +2634,13 @@ bool Read_Scenario_INI(char* fname, bool)
- #endif
-     }
- 
-+    if (Session.Type == GAME_SKIRMISH && Session.Options.RevealMap) {
-+        PlayerPtr->IsVisionary = true;
-+        for (CELL cell = 0; cell < MAP_CELL_TOTAL; cell++) {
-+            Map.Map_Cell(cell, PlayerPtr);
-+        }
-+    }
++static InfantryTypeClass const Jedi(INFANTRY_JEDI,
++                                    TXT_GENERAL,
++                                    "JEDI",
++                                    0x0035,
++                                    0x0010,
++                                    false,
++                                    true,
++                                    false,
++                                    false,
++                                    false,
++                                    false,
++                                    PIP_ENGINEER,
++                                    GeneralDoControls,
++                                    GeneralDoControls,
++                                    2,
++                                    2,
++                                    0);
 +
-     Call_Back();
- 
-     /*
-@@ -3157,7 +3164,7 @@ static void Create_Units(bool official)
-     // This is needed for original game behavior, for example in original game you only spawn at corner spawns
-     // in 1vs1 on A Path Beyond as the corner spawns are the first 4, with the remaster logic you also spawn at
-     // the other 4 spawns in 1vs1 randomly
--    for (int waycount = 0; waycount < max(4, Session.Players.Count() + Session.Options.AIPlayers); waycount++) {
-+    for (int waycount = 0; waycount < look_for; waycount++) {
+ // Civilians
+ static InfantryTypeClass const C1(INFANTRY_C1,  // Infantry type number.
+                                   TXT_C1,       // Translate name number for infantry type.
+@@ -1172,6 +1190,7 @@ void InfantryTypeClass::Init_Heap(void)
+     new InfantryTypeClass(ShockTrooper);
+     new InfantryTypeClass(Mechanic);
  #endif
-         if (Scen.Waypoint[waycount] != -1) {
-             waypts[num_waypts] = Scen.Waypoint[waycount];
-diff --git a/redalert/session.cpp b/redalert/session.cpp
-index 5057ca5..f3c89e5 100644
---- a/redalert/session.cpp
-+++ b/redalert/session.cpp
-@@ -150,6 +150,7 @@ SessionClass::SessionClass(void)
-     Options.Tiberium = 0;
-     Options.Goodies = 0;
-     Options.Ghosts = 0;
-+    Options.RevealMap = false;
-     Options.UnitCount = 0;
++    new InfantryTypeClass(Jedi);
+ }
  
-     UniqueID = 0;
-@@ -850,17 +851,27 @@ void SessionClass::Read_Scenario_Descriptions(void)
-         std::string search_pattern = Paths.Concatenate_Paths(searchPath, "*.MPR");
-         found = Find_First(search_pattern.c_str(), 0, &ffd);
-         while (found) {
--            char name_buffer[128];
--            char digest_buffer[32];
-+            bool is_duplicate = false;
-+            for (int index = 0; index < Scenarios.Count(); index++) {
-+                if (stricmp(Scenarios[index]->Get_Filename(), ffd->GetName()) == 0) {
-+                    is_duplicate = true;
-+                    break;
-+                }
-+            }
- 
--            CCFileClass file(ffd->GetName());
--            INIClass ini;
--            ini.Load(file);
-+            if (!is_duplicate) {
-+                char name_buffer[128];
-+                char digest_buffer[32];
-+
-+                CCFileClass file(ffd->GetName());
-+                INIClass ini;
-+                ini.Load(file);
- 
--            ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer));
--            ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
--            Scenarios.Add(new MultiMission(
--                ffd->GetName(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false), false));
-+                ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer));
-+                ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer));
-+                Scenarios.Add(new MultiMission(
-+                    ffd->GetName(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false), false));
-+            }
- 
-             found = Find_Next(ffd);
+ /***********************************************************************************************
+diff --git a/VanillaRA-Engine/redalert/infantry.cpp b/VanillaRA-Engine/redalert/infantry.cpp
+index 6b3518a..277249e 100644
+--- a/VanillaRA-Engine/redalert/infantry.cpp
++++ b/VanillaRA-Engine/redalert/infantry.cpp
+@@ -437,11 +437,14 @@ ResultType InfantryClass::Take_Damage(int& damage, int distance, WarheadType war
+             Assign_Mission(MISSION_HUNT);
          }
-diff --git a/redalert/session.h b/redalert/session.h
-index e157e7d..1c97849 100644
---- a/redalert/session.h
-+++ b/redalert/session.h
-@@ -594,6 +594,7 @@ typedef struct
-     int Tiberium;
-     int Goodies;
-     int Ghosts;
-+    bool RevealMap;
-     int UnitCount;
-     int AIPlayers;                         // # of AI players allowed to be built
-     char ScenarioDescription[DESCRIP_MAX]; // Used on client machines only
-diff --git a/redalert/startup.cpp b/redalert/startup.cpp
-index 0c4320a..0da4302 100644
---- a/redalert/startup.cpp
-+++ b/redalert/startup.cpp
-@@ -54,6 +54,8 @@ void Print_Error_Exit(char* string);
- #ifdef _WIN32
- #include <direct.h>
- #include "common/utf.h"
-+#include <stdio.h>
-+#include <string.h>
- extern void Create_Main_Window(HANDLE instance, int command_show, int width, int height);
- HINSTANCE ProgramInstance;
- #else
-@@ -81,6 +83,154 @@ const char* Game_Registry_Key();
- // Added. ST - 5/14/2019
- bool ProgEndCalled = false;
  
-+#ifdef _WIN32
-+static HANDLE Open_Crash_Log()
-+{
-+    char log_path[MAX_PATH] = "VanillaRA-crash.log";
-+    char exe_path[MAX_PATH];
-+    DWORD path_length = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
-+
-+    if (path_length > 0 && path_length < MAX_PATH) {
-+        char* separator = strrchr(exe_path, '\\');
-+        char* forward_separator = strrchr(exe_path, '/');
-+        if (forward_separator != NULL && (separator == NULL || forward_separator > separator)) {
-+            separator = forward_separator;
+-        if (source != NULL) {
++        bool is_melee = Techno_Type_Class()->IsMelee;
++        if (source != NULL && !is_melee) {
+             Scatter(source_coord);
+         }
+ 
+-        if (source != NULL && Fear < FEAR_SCARED) {
++        if (is_melee) {
++            Fear = FEAR_NONE;
++        } else if (source != NULL && Fear < FEAR_SCARED) {
+             if (Class->IsFraidyCat) {
+                 Fear = FEAR_PANIC;
+             } else {
+@@ -3655,6 +3658,14 @@ void InfantryClass::Write_INI(CCINIClass& ini)
+  *=============================================================================================*/
+ void InfantryClass::Fear_AI(void)
+ {
++    if (Techno_Type_Class()->IsMelee) {
++        Fear = FEAR_NONE;
++        if (IsProne) {
++            Do_Action(DO_GET_UP);
 +        }
-+        if (separator != NULL) {
-+            separator[1] = '\0';
-+        } else {
-+            exe_path[0] = '\0';
-+        }
-+
-+        int written = snprintf(log_path, sizeof(log_path), "%sVanillaRA-crash.log", exe_path);
-+        if (written < 0 || written >= sizeof(log_path)) {
-+            strcpy(log_path, "VanillaRA-crash.log");
-+        }
-+    }
-+
-+    HANDLE log = CreateFileA(log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-+        FILE_ATTRIBUTE_NORMAL, NULL);
-+    if (log == INVALID_HANDLE_VALUE) {
-+        char temp_path[MAX_PATH];
-+        DWORD temp_length = GetTempPathA(MAX_PATH, temp_path);
-+        if (temp_length > 0 && temp_length < MAX_PATH) {
-+            int written = snprintf(log_path, sizeof(log_path), "%sVanillaRA-crash.log", temp_path);
-+            if (written > 0 && written < sizeof(log_path)) {
-+                log = CreateFileA(log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-+                    FILE_ATTRIBUTE_NORMAL, NULL);
-+            }
-+        }
-+    }
-+    return log;
-+}
-+
-+static void Write_Crash_Log_Line(HANDLE log, char const* line)
-+{
-+    DWORD written = 0;
-+    DWORD length = (DWORD)strlen(line);
-+    if (!WriteFile(log, line, length, &written, NULL) || written != length) {
-+        OutputDebugStringA("VanillaRA: failed to write crash log.\n");
-+    }
-+}
-+
-+void VanillaRA_Log_Runtime_Diagnostic(char const* context, char const* item)
-+{
-+    HANDLE log = Open_Crash_Log();
-+    if (log == INVALID_HANDLE_VALUE) {
-+        OutputDebugStringA("VanillaRA: could not write runtime diagnostic.\n");
 +        return;
 +    }
 +
-+    char line[1024];
-+    SYSTEMTIME time;
-+    GetLocalTime(&time);
-+    snprintf(line, sizeof(line), "\r\n=== VanillaRA diagnostic %04u-%02u-%02u %02u:%02u:%02u ===\r\n",
-+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond);
-+    Write_Crash_Log_Line(log, line);
-+    snprintf(line, sizeof(line), "Context: %s\r\nItem: %s\r\n",
-+        context != NULL ? context : "unknown", item != NULL ? item : "unknown");
-+    Write_Crash_Log_Line(log, line);
-+    FlushFileBuffers(log);
-+    CloseHandle(log);
-+}
-+
-+static LONG WINAPI VanillaRA_Unhandled_Exception_Filter(EXCEPTION_POINTERS* exception_info)
-+{
-+    HANDLE log = Open_Crash_Log();
-+    if (log == INVALID_HANDLE_VALUE) {
-+        OutputDebugStringA("VanillaRA: could not create crash log.\n");
-+        return EXCEPTION_CONTINUE_SEARCH;
-+    }
-+
-+    char line[1024];
-+    SYSTEMTIME time;
-+    GetLocalTime(&time);
-+    snprintf(line, sizeof(line), "\r\n=== VanillaRA crash %04u-%02u-%02u %02u:%02u:%02u ===\r\n",
-+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond);
-+    Write_Crash_Log_Line(log, line);
-+    snprintf(line, sizeof(line), "Executable: vanillara.exe\r\nProcess ID: %lu\r\nThread ID: %lu\r\n",
-+        GetCurrentProcessId(), GetCurrentThreadId());
-+    Write_Crash_Log_Line(log, line);
-+
-+    EXCEPTION_RECORD* record = (exception_info != NULL) ? exception_info->ExceptionRecord : NULL;
-+    if (record != NULL) {
-+        snprintf(line, sizeof(line), "Exception code: 0x%08lX\r\nException address: %p\r\n",
-+            (unsigned long)record->ExceptionCode, record->ExceptionAddress);
-+        Write_Crash_Log_Line(log, line);
-+
-+        if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
-+            char const* access = "unknown";
-+            if (record->ExceptionInformation[0] == 0) {
-+                access = "read";
-+            } else if (record->ExceptionInformation[0] == 1) {
-+                access = "write";
-+            } else if (record->ExceptionInformation[0] == 8) {
-+                access = "execute";
-+            }
-+            snprintf(line, sizeof(line), "Access violation: %s at %p\r\n",
-+                access, (void*)record->ExceptionInformation[1]);
-+            Write_Crash_Log_Line(log, line);
-+        }
-+
-+        MEMORY_BASIC_INFORMATION memory_info;
-+        if (record->ExceptionAddress != NULL
-+            && VirtualQuery(record->ExceptionAddress, &memory_info, sizeof(memory_info)) != 0
-+            && memory_info.AllocationBase != NULL) {
-+            char module_path[MAX_PATH] = "unknown";
-+            GetModuleFileNameA((HMODULE)memory_info.AllocationBase, module_path, sizeof(module_path));
-+            ULONG_PTR offset = (ULONG_PTR)record->ExceptionAddress - (ULONG_PTR)memory_info.AllocationBase;
-+            snprintf(line, sizeof(line), "Faulting module: %s\r\nFault offset: 0x%llX\r\n", module_path,
-+                (unsigned long long)offset);
-+            Write_Crash_Log_Line(log, line);
-+        }
-+    }
-+
-+    CONTEXT* context = (exception_info != NULL) ? exception_info->ContextRecord : NULL;
-+    if (context != NULL) {
-+#ifdef _WIN64
-+        snprintf(line, sizeof(line),
-+            "RIP=0x%llX RAX=0x%llX RBX=0x%llX RCX=0x%llX RDX=0x%llX\r\n"
-+            "RSI=0x%llX RDI=0x%llX RSP=0x%llX RBP=0x%llX\r\n",
-+            (unsigned long long)context->Rip, (unsigned long long)context->Rax, (unsigned long long)context->Rbx,
-+            (unsigned long long)context->Rcx, (unsigned long long)context->Rdx, (unsigned long long)context->Rsi,
-+            (unsigned long long)context->Rdi, (unsigned long long)context->Rsp, (unsigned long long)context->Rbp);
-+#else
-+        snprintf(line, sizeof(line),
-+            "EIP=0x%08lX EAX=0x%08lX EBX=0x%08lX ECX=0x%08lX EDX=0x%08lX\r\n"
-+            "ESI=0x%08lX EDI=0x%08lX ESP=0x%08lX EBP=0x%08lX\r\n",
-+            (unsigned long)context->Eip, (unsigned long)context->Eax, (unsigned long)context->Ebx,
-+            (unsigned long)context->Ecx, (unsigned long)context->Edx, (unsigned long)context->Esi,
-+            (unsigned long)context->Edi, (unsigned long)context->Esp, (unsigned long)context->Ebp);
-+#endif
-+        Write_Crash_Log_Line(log, line);
-+    }
-+
-+    FlushFileBuffers(log);
-+    CloseHandle(log);
-+    return EXCEPTION_CONTINUE_SEARCH;
-+}
-+#endif
-+
- extern char* BigShapeBufferStart;
- extern char* TheaterShapeBufferStart;
- extern unsigned int IsTheaterShape;
-@@ -277,6 +427,10 @@ int DLL_Startup(const char* command_line_in)
+     /*
+     **	After a time, the infantry will gain courage.
+     */
+@@ -3807,7 +3818,7 @@ void InfantryClass::Firing_AI(void)
+                 **	If the target is in range, and the NavCom is the same, then just
+                 **	stop and keep firing.
+                 */
+-                if (TarCom == NavCom) {
++                if (TarCom == NavCom || Techno_Type_Class()->IsMelee) {
+                     NavCom = TARGET_NONE;
+                     Path[0] = FACING_NONE;
+                 }
+@@ -3990,7 +4001,8 @@ void InfantryClass::Movement_AI(void)
+             /*
+             **	When in guard mode, never allow a valid navcom.
+             */
+-            if (Mission == MISSION_GUARD && MissionQueue == MISSION_NONE && Target_Legal(NavCom)) {
++            if (Mission == MISSION_GUARD && !Techno_Type_Class()->IsMelee && MissionQueue == MISSION_NONE
++                && Target_Legal(NavCom)) {
+                 Assign_Destination(TARGET_NONE);
+                 //				if (IsTethered) Scatter(0, true);
+             }
+@@ -4023,7 +4035,8 @@ void InfantryClass::Movement_AI(void)
+             **	A head to coordinate is needed. If there is no path
+             **	available, then create one.
+             */
+-            if (Target_Legal(NavCom) && Strength && Mission != MISSION_GUARD) {
++            if (Target_Legal(NavCom) && Strength
++                && (Mission != MISSION_GUARD || Techno_Type_Class()->IsMelee)) {
  
- int main(int argc, char* argv[])
+                 /*
+                 **	Determine if the next cell in the list is available
+diff --git a/VanillaRA-Engine/redalert/init.cpp b/VanillaRA-Engine/redalert/init.cpp
+index b6b00d7..b698353 100644
+--- a/VanillaRA-Engine/redalert/init.cpp
++++ b/VanillaRA-Engine/redalert/init.cpp
+@@ -2271,6 +2271,13 @@ static void Init_Bootstrap_Mixfiles(void)
+         bool ok = MFCD::Cache("EXPAND2.MIX");
+         assert(ok);
+     }
++
++    CCFileClass file3("EXPAND3.MIX");
++    if (file3.Is_Available()) {
++        new MFCD("EXPAND3.MIX", &FastKey);
++        bool ok = MFCD::Cache("EXPAND3.MIX");
++        assert(ok);
++    }
+ #endif
+ 
+ #ifdef FIXIT_CSII //	Ok. ajw
+diff --git a/VanillaRA-Engine/redalert/ioobj.cpp b/VanillaRA-Engine/redalert/ioobj.cpp
+index 66c5fdb..bb30137 100644
+--- a/VanillaRA-Engine/redalert/ioobj.cpp
++++ b/VanillaRA-Engine/redalert/ioobj.cpp
+@@ -331,6 +331,12 @@ void FactoryClass::Code_Pointers(void)
+         Object = (TechnoClass*)(intptr_t)Object->As_Target();
+     }
+ 
++    for (int index = 0; index < CompletedCount; index++) {
++        if (CompletedObjects[index]) {
++            CompletedObjects[index] = (TechnoClass*)(intptr_t)CompletedObjects[index]->As_Target();
++        }
++    }
++
+     ((HouseClass*&)House) = (HouseClass*)House->Class->House;
+ }
+ 
+@@ -359,6 +365,13 @@ void FactoryClass::Decode_Pointers(void)
+         assert(Object != NULL);
+     }
+ 
++    for (int index = 0; index < CompletedCount; index++) {
++        if (CompletedObjects[index]) {
++            CompletedObjects[index] = As_Techno(TARGET_SAFE_CAST(CompletedObjects[index]), false);
++            assert(CompletedObjects[index] != NULL);
++        }
++    }
++
+     unsigned int house_ptr_val = *((unsigned int*)&House);
+     ((HouseClass*&)House) = HouseClass::As_Pointer((HousesType)house_ptr_val);
+ 
+diff --git a/VanillaRA-Engine/redalert/logic.cpp b/VanillaRA-Engine/redalert/logic.cpp
+index 5def340..61abbe0 100644
+--- a/VanillaRA-Engine/redalert/logic.cpp
++++ b/VanillaRA-Engine/redalert/logic.cpp
+@@ -352,7 +352,9 @@ void LogicClass::AI(void)
+         BEnd(BENCH_AI);
+ 
+         if (TimeQuake && obj != NULL && obj->IsActive && !obj->IsInLimbo && obj->Strength) {
+-            int damage = (int)obj->Class_Of().MaxStrength * Rule.QuakeDamagePercent;
++            int max_strength =
++                obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
++            int damage = max_strength * Rule.QuakeDamagePercent;
+ #ifdef FIXIT_CSII //	checked - ajw 9/28/98
+             if (TimeQuakeCenter) {
+                 if (::Distance(obj->As_Target(), TimeQuakeCenter) / 256 < MTankDistance) {
+@@ -361,10 +363,10 @@ void LogicClass::AI(void)
+                         damage = QuakeInfantryDamage;
+                         break;
+                     case RTTI_BUILDING:
+-                        damage = QuakeBuildingDamage * (int)obj->Class_Of().MaxStrength;
++                        damage = QuakeBuildingDamage * max_strength;
+                         break;
+                     default:
+-                        damage = QuakeUnitDamage * (int)obj->Class_Of().MaxStrength;
++                        damage = QuakeUnitDamage * max_strength;
+                         break;
+                     }
+                     if (damage) {
+diff --git a/VanillaRA-Engine/redalert/object.cpp b/VanillaRA-Engine/redalert/object.cpp
+index f4fd824..059c3da 100644
+--- a/VanillaRA-Engine/redalert/object.cpp
++++ b/VanillaRA-Engine/redalert/object.cpp
+@@ -1650,7 +1650,8 @@ ResultType ObjectClass::Take_Damage(int& damage, int distance, WarheadType warhe
+     int oldstrength = Strength;
+ 
+     if (oldstrength && damage != 0 && (forced || !Class_Of().IsImmune)) {
+-        int maxstrength = Class_Of().MaxStrength;
++        int maxstrength = What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)this)->Max_Strength()
++                                                       : Class_Of().MaxStrength;
+ 
+         /*
+         **	Modify damage based on the warhead type and the armor of the object. This results
+@@ -2101,7 +2102,9 @@ BuildingClass* ObjectClass::Who_Can_Build_Me(bool intheory, bool legal) const
+ };
+ fixed ObjectClass::Health_Ratio(void) const
  {
-+#ifdef _WIN32
-+    SetUnhandledExceptionFilter(VanillaRA_Unhandled_Exception_Filter);
-+#endif
-+
-     UtfArgs args(argc, argv);
-     WWDebugString("RA95 - Starting up.\n");
+-    return (fixed(Strength, Class_Of().MaxStrength));
++    int max_strength = What_Am_I() == RTTI_BUILDING ? ((BuildingClass const*)this)->Max_Strength()
++                                                   : Class_Of().MaxStrength;
++    return (fixed(Strength, max_strength));
+ };
+ int ObjectClass::Full_Name(void) const
+ {
+diff --git a/VanillaRA-Engine/redalert/sidebar.cpp b/VanillaRA-Engine/redalert/sidebar.cpp
+index 928dc0e..a8c27c2 100644
+--- a/VanillaRA-Engine/redalert/sidebar.cpp
++++ b/VanillaRA-Engine/redalert/sidebar.cpp
+@@ -1569,7 +1569,9 @@ bool SidebarClass::StripClass::AI(KeyNumType& input, int, int)
+                                 break;
  
-diff --git a/redalert/techno.cpp b/redalert/techno.cpp
-index 682741b..9a74862 100644
---- a/redalert/techno.cpp
-+++ b/redalert/techno.cpp
-@@ -2888,6 +2888,19 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+                             case RTTI_BUILDING:
+-                                Speak(VOX_CONSTRUCTION);
++                                if (factory->Get_Production_Object() == NULL) {
++                                    Speak(VOX_CONSTRUCTION);
++                                }
+                                 break;
+ 
+                             case RTTI_INFANTRY:
+@@ -1690,7 +1692,17 @@ void SidebarClass::StripClass::Draw_It(bool complete)
+                         **	If there is already a factory producing this kind of object, then all
+                         **	objects of this type are displays in a disabled state.
+                         */
+-                        bool isbusy = (PlayerPtr->Fetch_Factory(Buildables[index].BuildableType) != NULL);
++                        FactoryClass* busy_factory = PlayerPtr->Fetch_Factory(Buildables[index].BuildableType);
++                        bool isbusy = false;
++                        if (busy_factory != NULL) {
++                            int queued = busy_factory->Queued_Count(Buildables[index].BuildableType,
++                                                                    Buildables[index].BuildableID);
++                            if (busy_factory->Current_Matches(Buildables[index].BuildableType,
++                                                              Buildables[index].BuildableID)) {
++                                queued++;
++                            }
++                            isbusy = queued >= FactoryClass::MAX_QUEUED_PER_TYPE;
++                        }
+                         if (!isbusy
+                             && PlayerPtr->Is_Hack_Prevented(Buildables[index].BuildableType,
+                                                             Buildables[index].BuildableID)) {
+@@ -1713,14 +1725,30 @@ void SidebarClass::StripClass::Draw_It(bool complete)
+                             stage = factory->Completion();
+                             darken = false;
+                         } else {
+-                            production = false;
+-                            //							darken      = IsBuilding;
+-
+-                            /*
+-                            **	Darken the imagery if a factory of a matching type is
+-                            **	already busy.
+-                            */
+-                            darken = isbusy;
++                            TechnoClass* pending = busy_factory ? busy_factory->Get_Object() : NULL;
++                            TechnoClass* current =
++                                busy_factory ? busy_factory->Get_Production_Object() : NULL;
++                            if (pending != NULL && pending != current
++                                && busy_factory->Current_Matches(Buildables[index].BuildableType,
++                                                                 Buildables[index].BuildableID)) {
++                                factory = busy_factory;
++                                production = true;
++                                completed = false;
++                                stage = busy_factory->Completion();
++                                if (stage >= FactoryClass::STEP_COUNT) {
++                                    stage = FactoryClass::STEP_COUNT - 1;
++                                }
++                                darken = false;
++                            } else {
++                                production = false;
++                                //							darken      = IsBuilding;
++
++                                /*
++                                **	Darken the imagery if a factory of a matching type is
++                                **	already busy.
++                                */
++                                darken = isbusy;
++                            }
+                         }
+                     } else {
+                         darken = PlayerPtr->Is_Hack_Prevented(Buildables[index].BuildableType,
+@@ -1833,6 +1861,23 @@ void SidebarClass::StripClass::Draw_It(bool complete)
+                     }
+                 }
+             }
++
++            if (index < BuildableCount && Buildables[index].BuildableType != RTTI_SPECIAL) {
++                FactoryClass* queue_factory = PlayerPtr->Fetch_Factory(Buildables[index].BuildableType);
++                int queued = queue_factory
++                                 ? queue_factory->Queued_Count(Buildables[index].BuildableType,
++                                                               Buildables[index].BuildableID)
++                                 : 0;
++                if (queued > 0) {
++                    Fancy_Text_Print("%d",
++                                     x + (LEFT_EDGE_OFFSET + 26) * RESFACTOR,
++                                     y + 15 * RESFACTOR,
++                                     &ColorRemaps[PCOLOR_RED],
++                                     TBLACK,
++                                     TPF_6PT_GRAD | TPF_DROPSHADOW,
++                                     queued);
++                }
++            }
+         }
+ 
+         LastSlid = Slid;
+@@ -2073,13 +2118,12 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType& ke
+             */
+             if (flags & RIGHTPRESS) {
+ 
+-                /*
+-                **	If production is in progress, put it on hold. If production is already
+-                **	on hold, then abandon it. Money will be refunded, the factory
+-                **	manager deleted, and the object under construction is returned to
+-                **	the free pool.
+-                */
+-                if (factory != NULL) {
++                if (factory != NULL && factory->Queued_Count(otype, oid) > 0) {
++                    Speak(VOX_CANCELED);
++                    OutList.Add(EventClass(EventClass::SUSPEND, otype, oid));
++                    Map.Column[0].IsToRedraw = true;
++                    Map.Column[1].IsToRedraw = true;
++                } else if (factory != NULL && fnumber != -1) {
+ 
+                     /*
+                     **	Cancels placement mode if the sidebar factory is abandoned or
+@@ -2106,25 +2150,15 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType& ke
+ 
+             if (flags & LEFTPRESS) {
+ 
+-                /*
+-                **	If there is already a factory attached to this strip but the player didn't click
+-                **	on the icon that has the attached factory, then say that the factory is busy and
+-                **	ignore the click.
+-                */
+-                if (fnumber == -1 && factory != NULL) {
+-                    Speak(VOX_NO_FACTORY);
+-                    ControlClass::Action(flags, key);
+-                    return (true);
+-                }
+-
+                 if (factory != NULL) {
+ 
+-                    /*
+-                    **	If this object is currently being built, then give a scold sound and text and then
+-                    **	bail.
+-                    */
+-                    if (factory->Is_Building()) {
+-                        Speak(VOX_NO_FACTORY);
++                    if (fnumber == -1 || (!factory->Has_Completed() && factory->Is_Building())) {
++                        if (otype == RTTI_INFANTRYTYPE) {
++                            Speak(VOX_TRAINING);
++                        } else {
++                            Speak(VOX_BUILDING);
++                        }
++                        OutList.Add(EventClass(EventClass::PRODUCE, otype, oid));
+                     } else {
+ 
+                         /*
+@@ -2263,6 +2297,11 @@ bool SidebarClass::StripClass::Factory_Link(int factory, RTTIType type, int id)
+ {
+     for (int index = 0; index < BuildableCount; index++) {
+         if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
++            for (int previous = 0; previous < BuildableCount; previous++) {
++                if (previous != index && Buildables[previous].Factory == factory) {
++                    Buildables[previous].Factory = -1;
++                }
++            }
+             Buildables[index].Factory = factory;
+             IsBuilding = true;
+             /*
+diff --git a/VanillaRA-Engine/redalert/sidebarglyphx.cpp b/VanillaRA-Engine/redalert/sidebarglyphx.cpp
+index cec9824..6b35a04 100644
+--- a/VanillaRA-Engine/redalert/sidebarglyphx.cpp
++++ b/VanillaRA-Engine/redalert/sidebarglyphx.cpp
+@@ -529,6 +529,11 @@ bool SidebarGlyphxClass::StripClass::Factory_Link(int factory, RTTIType type, in
+ {
+     for (int index = 0; index < BuildableCount; index++) {
+         if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
++            for (int previous = 0; previous < BuildableCount; previous++) {
++                if (previous != index && Buildables[previous].Factory == factory) {
++                    Buildables[previous].Factory = -1;
++                }
++            }
+             Buildables[index].Factory = factory;
+             IsBuilding = true;
+ 
+diff --git a/VanillaRA-Engine/redalert/techno.cpp b/VanillaRA-Engine/redalert/techno.cpp
+index 9a74862..c39aeec 100644
+--- a/VanillaRA-Engine/redalert/techno.cpp
++++ b/VanillaRA-Engine/redalert/techno.cpp
+@@ -220,6 +220,13 @@ const char* NewName[] = {
+ int const TechnoClass::BodyShape[32] = {0,  31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+                                         16, 15, 14, 13, 12, 11, 10, 9,  8,  7,  6,  5,  4,  3,  2,  1};
+ 
++int TechnoClass::Max_Strength(void) const
++{
++    if (What_Am_I() == RTTI_BUILDING)
++        return ((BuildingClass const*)this)->Max_Strength();
++    return Techno_Type_Class()->MaxStrength;
++}
++
+ /***********************************************************************************************
+  * TechnoClass::Is_Players_Army -- Determines if this object is part of the player's army.     *
+  *                                                                                             *
+@@ -1046,7 +1053,7 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass* from, RadioMessageType
+                 if (Health_Ratio() < Rule.ConditionGreen) {
+                     return (RADIO_ROGER);
+                 } else {
+-                    Strength = Techno_Type_Class()->MaxStrength;
++                    Strength = Max_Strength();
+                     return (RADIO_ALL_DONE);
+                 }
+             } else {
+@@ -1149,7 +1156,7 @@ void TechnoClass::Draw_It(int x, int y, WindowNumberType window) const
+     const bool show_health_bar =
+         (Strength > 0) && !Is_Cloaked(PlayerPtr)
+         && (Is_Selected_By_Player()
+-            || ((Rule.HealthBarDisplayMode == RulesClass::HB_DAMAGED) && (Strength < Techno_Type_Class()->MaxStrength))
++            || ((Rule.HealthBarDisplayMode == RulesClass::HB_DAMAGED) && (Strength < Max_Strength()))
+             || (Rule.HealthBarDisplayMode == RulesClass::HB_ALWAYS));
+ 
+     /*
+@@ -2524,11 +2531,13 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         DoorClass::AI();
+ 
+         /*
+-        **	If this is a vehicle that heals itself (e.g., Mammoth Tank), then it will perform
++        **	If this techno heals itself (e.g., a Mammoth Tank or defensive building), perform
+         **	the heal logic here.
+         */
++        bool self_heals_to_full = What_Am_I() == RTTI_BUILDING;
+         if (Techno_Type_Class()->IsSelfHealing && (Frame % (Rule.RepairRate * TICKS_PER_MINUTE)) == 0
+-            && Health_Ratio() <= Rule.ConditionYellow) {
++            && (self_heals_to_full ? Strength < Max_Strength()
++                                   : Health_Ratio() <= Rule.ConditionYellow)) {
+             Strength++;
+             Mark(MARK_CHANGE);
+         }
+@@ -2888,6 +2897,11 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
              return (FIRE_CANT);
          }
  
-+        if (weapon->Bullet == NULL) {
-+            static bool warning_reported = false;
-+            if (!warning_reported) {
-+#ifdef _WIN32
-+                VanillaRA_Log_Runtime_Diagnostic("TechnoClass::Can_Fire", weapon->Name());
-+#else
-+                WWDebugString("RA95 - Firing skipped because weapon has no projectile.\n");
-+#endif
-+                warning_reported = true;
-+            }
++        if (Techno_Type_Class()->IsMelee
++            && (object == NULL || !object->Is_Techno() || object->Height != 0)) {
 +            return (FIRE_CANT);
 +        }
 +
-         /*
-         **	Can only fire anti-aircraft weapons against aircraft unless the aircraft is
-         **	sitting on the ground.
-@@ -3255,6 +3268,19 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
-         if (weapon == NULL)
+         if (weapon->Bullet == NULL) {
+             static bool warning_reported = false;
+             if (!warning_reported) {
+@@ -3290,10 +3304,37 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
              return (NULL);
+         }
  
-+        if (weapon->Bullet == NULL || weapon->WarheadPtr == NULL) {
-+            static bool warning_reported = false;
-+            if (!warning_reported) {
-+#ifdef _WIN32
-+                VanillaRA_Log_Runtime_Diagnostic("TechnoClass::Fire_At", weapon->Name());
-+#else
-+                WWDebugString("RA95 - Firing skipped because weapon data is incomplete.\n");
-+#endif
-+                warning_reported = true;
++        if (tclass.IsMelee) {
++            object = As_Object(target);
++            if (object == NULL || !object->Is_Techno() || object->Height != 0
++                || Can_Fire(target, which) != FIRE_OK) {
++                return (NULL);
 +            }
++
++            int firepower = weapon->Attack;
++            if (firepower > 0) {
++                firepower = weapon->Attack * FirepowerBias * House->FirepowerBias;
++            }
++            if (What_Am_I() == RTTI_BUILDING) {
++                firepower = firepower * (100 + 25 * ((BuildingClass*)this)->UpgradeLevel) / 100;
++            }
++
++            Arm = Rearm_Delay(IsSecondShot, which);
++            if (tclass.Is_Two_Shooter()) {
++                IsSecondShot = (IsSecondShot == false);
++            }
++            Sound_Effect(weapon->Sound, Fire_Coord(which));
++            if (Ammo > 0) {
++                Ammo--;
++            }
++            Mark(MARK_CHANGE);
++            object->Take_Damage(firepower, 0, WarheadType(weapon->WarheadPtr->ID), this);
 +            return (NULL);
 +        }
 +
-         BulletTypeClass const& btype = *weapon->Bullet;
+         /*
+         **	Fetch the target coordinate for the target specified.
+         */
+-        object = As_Object(target);
+         if (object != NULL) {
+             target_coord = object->Target_Coord();
+         } else {
+@@ -3328,6 +3369,9 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         if (firepower > 0) {
+             firepower = weapon->Attack * FirepowerBias * House->FirepowerBias;
+         }
++        if (What_Am_I() == RTTI_BUILDING) {
++            firepower = firepower * (100 + 25 * ((BuildingClass*)this)->UpgradeLevel) / 100;
++        }
  
          /*
-@@ -6435,6 +6461,24 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
-         return (cost);
+         **	Give the bullet a boost of speed if the weapon indicates that this is required. Only
+@@ -3904,7 +3948,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         if (What_Am_I() != RTTI_BUILDING) {
+             return (false);
+         }
+-        return (Techno_Type_Class()->IsRepairable && Strength != Class_Of().MaxStrength);
++        return (Techno_Type_Class()->IsRepairable && Strength != Max_Strength());
      }
  
-+    static bool Has_Weapon_Rating_Data(WeaponTypeClass const* weapon, char const* context)
-+    {
-+        if (weapon != NULL && weapon->Bullet != NULL && weapon->WarheadPtr != NULL && weapon->ROF != 0) {
-+            return (true);
-+        }
-+
-+        static bool warning_reported = false;
-+        if (!warning_reported) {
-+#ifdef _WIN32
-+            VanillaRA_Log_Runtime_Diagnostic(context, weapon != NULL ? weapon->Name() : NULL);
-+#else
-+            WWDebugString("RA95 - Skipping weapon rating because weapon data is incomplete.\n");
-+#endif
-+            warning_reported = true;
-+        }
-+        return (false);
-+    }
-+
      /***********************************************************************************************
-      * TechnoClass::Anti_Air -- Determines the anti-aircraft strength of the object.               *
-      *                                                                                             *
-@@ -6457,6 +6501,9 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
- 
-         if (Is_Weapon_Equipped()) {
-             WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
-+            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Air")) {
-+                return (0);
+@@ -3939,7 +3983,11 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+             break;
+         }
+         if (weapon != NULL) {
+-            return (weapon->Range);
++            int range = weapon->Range;
++            if (ttype.IsMelee && range > 0) {
++                range += CELL_LEPTON_W / 4;
 +            }
-             BulletTypeClass const* bullet = weapon->Bullet;
-             WarheadTypeClass const* warhead = weapon->WarheadPtr;
- 
-@@ -6493,10 +6540,10 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
-         assert(IsActive);
- 
-         if (Is_Weapon_Equipped()) {
--            if (!Techno_Type_Class()->PrimaryWeapon->Bullet->IsAntiGround)
-+            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
-+            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Armor") || !weapon->Bullet->IsAntiGround)
-                 return (0);
- 
--            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
-             BulletTypeClass const* bullet = weapon->Bullet;
-             WarheadTypeClass const* warhead = weapon->WarheadPtr;
-             int mrange = min(weapon->Range, 0x0400);
-@@ -6535,10 +6582,10 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
-         assert(IsActive);
- 
-         if (Is_Weapon_Equipped()) {
--            if (!Techno_Type_Class()->PrimaryWeapon->Bullet->IsAntiGround)
-+            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
-+            if (!Has_Weapon_Rating_Data(weapon, "TechnoClass::Anti_Infantry") || !weapon->Bullet->IsAntiGround)
-                 return (0);
- 
--            WeaponTypeClass const* weapon = Techno_Type_Class()->PrimaryWeapon;
-             BulletTypeClass const* bullet = weapon->Bullet;
-             WarheadTypeClass const* warhead = weapon->WarheadPtr;
-             int mrange = min(weapon->Range, 0x0400);
-diff --git a/redalert/type.h b/redalert/type.h
-index 8ed3533..02da11e 100644
---- a/redalert/type.h
-+++ b/redalert/type.h
-@@ -1240,6 +1240,7 @@ public:
-     **	identification number for this unit class.
-     */
-     InfantryType Type;
-+    int BuildLimit;
- 
-     /*
-     **	When this infantry unit is loaded onto a transport, then this
-diff --git a/redalert/weapon.cpp b/redalert/weapon.cpp
-index f113c68..60248d3 100644
---- a/redalert/weapon.cpp
-+++ b/redalert/weapon.cpp
-@@ -306,6 +306,19 @@ ArmorType Armor_From_Name(char const* name)
- ThreatType WeaponTypeClass::Allowed_Threats(void) const
- {
-     ThreatType threat = THREAT_NORMAL;
-+    if (Bullet == NULL) {
-+        static bool warning_reported = false;
-+        if (!warning_reported) {
-+#ifdef _WIN32
-+            VanillaRA_Log_Runtime_Diagnostic("WeaponTypeClass::Allowed_Threats", Name());
-+#else
-+            WWDebugString("RA95 - Weapon threat rating skipped because weapon has no projectile.\n");
-+#endif
-+            warning_reported = true;
-+        }
-+        return (threat);
-+    }
-+
-     if (Bullet->IsAntiAircraft) {
-         threat = threat | THREAT_AIR;
++            return (range);
+         }
+         return (0);
      }
+@@ -4011,7 +4059,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         assert(IsActive);
+ 
+         Mark(MARK_CHANGE);
+-        Strength = Techno_Type_Class()->MaxStrength;
++        Strength = Max_Strength();
+         if (What_Am_I() == RTTI_BUILDING) {
+             ((BuildingClass*)this)->Repair(0);
+         }
+@@ -4148,7 +4196,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+                     wh = WarheadType(Techno_Type_Class()->PrimaryWeapon->WarheadPtr->ID);
+                 }
+ 
+-                int damage = Techno_Type_Class()->MaxStrength;
++                int damage = Max_Strength();
+                 new AnimClass(Combat_Anim(damage, wh, Map[Center_Coord()].Land_Type()), Center_Coord());
+                 int radius = damage * Rule.ExplosionSpread;
+                 //				int radius = damage/2;
+@@ -6722,6 +6770,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+         , IsRemappable(is_remappable)
+         , IsCloakable(false)
+         , IsSelfHealing(false)
++        , IsMelee(false)
+         , IsExploding(false)
+         , MZone(MZONE_NORMAL)
+         , ThreatRange(0)
+@@ -7117,6 +7166,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
+             IsRepairable = ini.Get_Bool(Name(), "Repairable", IsRepairable);
+             IsInvisible = ini.Get_Bool(Name(), "Invisible", IsInvisible);
+             IsSelfHealing = ini.Get_Bool(Name(), "SelfHealing", IsSelfHealing);
++            IsMelee = ini.Get_Bool(Name(), "Melee", IsMelee);
+             ROT = ini.Get_Int(Name(), "ROT", ROT);
+             MaxPassengers = ini.Get_Int(Name(), "Passengers", MaxPassengers);
+             // Mono_Printf("before image=: %s\n",GraphicName);
+diff --git a/VanillaRA-Engine/redalert/techno.h b/VanillaRA-Engine/redalert/techno.h
+index a54abcf..161fd08 100644
+--- a/VanillaRA-Engine/redalert/techno.h
++++ b/VanillaRA-Engine/redalert/techno.h
+@@ -305,6 +305,7 @@ public:
+     {
+         return ((TechnoTypeClass*)&Class_Of());
+     };
++    int Max_Strength(void) const;
+     bool Is_Visible_On_Radar(void) const;
+     int Anti_Air(void) const;
+     int Anti_Armor(void) const;
+diff --git a/VanillaRA-Engine/redalert/type.h b/VanillaRA-Engine/redalert/type.h
+index 02da11e..13920c1 100644
+--- a/VanillaRA-Engine/redalert/type.h
++++ b/VanillaRA-Engine/redalert/type.h
+@@ -440,6 +440,11 @@ public:
+     */
+     unsigned IsSelfHealing : 1;
+ 
++    /*
++    **	This object attacks directly at close range instead of launching a projectile.
++    */
++    unsigned IsMelee : 1;
++
+     /*
+     **	If this object explodes violently when destroyed, then this flag will be true.
+     **	The type of explosion is based on the warhead type and the damage generated

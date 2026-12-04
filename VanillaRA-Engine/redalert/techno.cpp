@@ -220,6 +220,13 @@ const char* NewName[] = {
 int const TechnoClass::BodyShape[32] = {0,  31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
                                         16, 15, 14, 13, 12, 11, 10, 9,  8,  7,  6,  5,  4,  3,  2,  1};
 
+int TechnoClass::Max_Strength(void) const
+{
+    if (What_Am_I() == RTTI_BUILDING)
+        return ((BuildingClass const*)this)->Max_Strength();
+    return Techno_Type_Class()->MaxStrength;
+}
+
 /***********************************************************************************************
  * TechnoClass::Is_Players_Army -- Determines if this object is part of the player's army.     *
  *                                                                                             *
@@ -1046,7 +1053,7 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass* from, RadioMessageType
                 if (Health_Ratio() < Rule.ConditionGreen) {
                     return (RADIO_ROGER);
                 } else {
-                    Strength = Techno_Type_Class()->MaxStrength;
+                    Strength = Max_Strength();
                     return (RADIO_ALL_DONE);
                 }
             } else {
@@ -1149,7 +1156,7 @@ void TechnoClass::Draw_It(int x, int y, WindowNumberType window) const
     const bool show_health_bar =
         (Strength > 0) && !Is_Cloaked(PlayerPtr)
         && (Is_Selected_By_Player()
-            || ((Rule.HealthBarDisplayMode == RulesClass::HB_DAMAGED) && (Strength < Techno_Type_Class()->MaxStrength))
+            || ((Rule.HealthBarDisplayMode == RulesClass::HB_DAMAGED) && (Strength < Max_Strength()))
             || (Rule.HealthBarDisplayMode == RulesClass::HB_ALWAYS));
 
     /*
@@ -2524,11 +2531,13 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         DoorClass::AI();
 
         /*
-        **	If this is a vehicle that heals itself (e.g., Mammoth Tank), then it will perform
+        **	If this techno heals itself (e.g., a Mammoth Tank or defensive building), perform
         **	the heal logic here.
         */
+        bool self_heals_to_full = What_Am_I() == RTTI_BUILDING;
         if (Techno_Type_Class()->IsSelfHealing && (Frame % (Rule.RepairRate * TICKS_PER_MINUTE)) == 0
-            && Health_Ratio() <= Rule.ConditionYellow) {
+            && (self_heals_to_full ? Strength < Max_Strength()
+                                   : Health_Ratio() <= Rule.ConditionYellow)) {
             Strength++;
             Mark(MARK_CHANGE);
         }
@@ -2885,6 +2894,11 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         WeaponTypeClass const* weapon =
             ((which == 0) ? Techno_Type_Class()->PrimaryWeapon : Techno_Type_Class()->SecondaryWeapon);
         if (weapon == NULL) {
+            return (FIRE_CANT);
+        }
+
+        if (Techno_Type_Class()->IsMelee
+            && (object == NULL || !object->Is_Techno() || object->Height != 0)) {
             return (FIRE_CANT);
         }
 
@@ -3290,10 +3304,37 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
             return (NULL);
         }
 
+        if (tclass.IsMelee) {
+            object = As_Object(target);
+            if (object == NULL || !object->Is_Techno() || object->Height != 0
+                || Can_Fire(target, which) != FIRE_OK) {
+                return (NULL);
+            }
+
+            int firepower = weapon->Attack;
+            if (firepower > 0) {
+                firepower = weapon->Attack * FirepowerBias * House->FirepowerBias;
+            }
+            if (What_Am_I() == RTTI_BUILDING) {
+                firepower = firepower * (100 + 25 * ((BuildingClass*)this)->UpgradeLevel) / 100;
+            }
+
+            Arm = Rearm_Delay(IsSecondShot, which);
+            if (tclass.Is_Two_Shooter()) {
+                IsSecondShot = (IsSecondShot == false);
+            }
+            Sound_Effect(weapon->Sound, Fire_Coord(which));
+            if (Ammo > 0) {
+                Ammo--;
+            }
+            Mark(MARK_CHANGE);
+            object->Take_Damage(firepower, 0, WarheadType(weapon->WarheadPtr->ID), this);
+            return (NULL);
+        }
+
         /*
         **	Fetch the target coordinate for the target specified.
         */
-        object = As_Object(target);
         if (object != NULL) {
             target_coord = object->Target_Coord();
         } else {
@@ -3327,6 +3368,9 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         int firepower = weapon->Attack;
         if (firepower > 0) {
             firepower = weapon->Attack * FirepowerBias * House->FirepowerBias;
+        }
+        if (What_Am_I() == RTTI_BUILDING) {
+            firepower = firepower * (100 + 25 * ((BuildingClass*)this)->UpgradeLevel) / 100;
         }
 
         /*
@@ -3904,7 +3948,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         if (What_Am_I() != RTTI_BUILDING) {
             return (false);
         }
-        return (Techno_Type_Class()->IsRepairable && Strength != Class_Of().MaxStrength);
+        return (Techno_Type_Class()->IsRepairable && Strength != Max_Strength());
     }
 
     /***********************************************************************************************
@@ -3939,7 +3983,11 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
             break;
         }
         if (weapon != NULL) {
-            return (weapon->Range);
+            int range = weapon->Range;
+            if (ttype.IsMelee && range > 0) {
+                range += CELL_LEPTON_W / 4;
+            }
+            return (range);
         }
         return (0);
     }
@@ -4011,7 +4059,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         assert(IsActive);
 
         Mark(MARK_CHANGE);
-        Strength = Techno_Type_Class()->MaxStrength;
+        Strength = Max_Strength();
         if (What_Am_I() == RTTI_BUILDING) {
             ((BuildingClass*)this)->Repair(0);
         }
@@ -4148,7 +4196,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
                     wh = WarheadType(Techno_Type_Class()->PrimaryWeapon->WarheadPtr->ID);
                 }
 
-                int damage = Techno_Type_Class()->MaxStrength;
+                int damage = Max_Strength();
                 new AnimClass(Combat_Anim(damage, wh, Map[Center_Coord()].Land_Type()), Center_Coord());
                 int radius = damage * Rule.ExplosionSpread;
                 //				int radius = damage/2;
@@ -6722,6 +6770,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
         , IsRemappable(is_remappable)
         , IsCloakable(false)
         , IsSelfHealing(false)
+        , IsMelee(false)
         , IsExploding(false)
         , MZone(MZONE_NORMAL)
         , ThreatRange(0)
@@ -7117,6 +7166,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method,
             IsRepairable = ini.Get_Bool(Name(), "Repairable", IsRepairable);
             IsInvisible = ini.Get_Bool(Name(), "Invisible", IsInvisible);
             IsSelfHealing = ini.Get_Bool(Name(), "SelfHealing", IsSelfHealing);
+            IsMelee = ini.Get_Bool(Name(), "Melee", IsMelee);
             ROT = ini.Get_Int(Name(), "ROT", ROT);
             MaxPassengers = ini.Get_Int(Name(), "Passengers", MaxPassengers);
             // Mono_Printf("before image=: %s\n",GraphicName);

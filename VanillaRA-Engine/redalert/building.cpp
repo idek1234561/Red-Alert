@@ -1684,6 +1684,7 @@ BuildingClass::BuildingClass(StructType type, HousesType house)
     , WhomToRepay(TARGET_NONE)
     , AnimToTrack(TARGET_NONE)
     , LastStrength(0)
+    , UpgradeLevel(0)
     , PlacementDelay(0)
 {
     House->Tracking_Add(this);
@@ -2752,7 +2753,7 @@ void BuildingClass::Repair(int control)
     */
     VocType soundid = VOC_NONE;
     if (IsRepairing) {
-        if (Strength == Class->MaxStrength) {
+        if (Strength == Max_Strength()) {
             soundid = VOC_SCOLD;
         } else {
             soundid = VOC_CLICK;
@@ -5021,9 +5022,55 @@ int BuildingClass::Power_Output(void) const
     assert(IsActive);
 
     if (Class->Power) {
-        return (Class->Power * fixed(LastStrength, Class->MaxStrength));
+        return (Class->Power * fixed(LastStrength, Max_Strength()));
     }
     return (0);
+}
+
+int BuildingClass::Max_Strength(void) const
+{
+    return (Class->MaxStrength * (100 + 25 * UpgradeLevel)) / 100;
+}
+
+bool BuildingClass::Can_Upgrade(void) const
+{
+    switch (Class->Type) {
+    case STRUCT_PILLBOX:
+    case STRUCT_CAMOPILLBOX:
+    case STRUCT_TURRET:
+    case STRUCT_AAGUN:
+    case STRUCT_TESLA:
+    case STRUCT_FLAME_TURRET:
+    case STRUCT_SAM:
+        return UpgradeLevel < 2;
+    default:
+        return false;
+    }
+}
+
+int BuildingClass::Upgrade_Cost(void) const
+{
+    if (!Can_Upgrade())
+        return 0;
+
+    int multiplier = UpgradeLevel == 0 ? 2 : 4;
+    return Class->Cost * multiplier * House->CostBias;
+}
+
+bool BuildingClass::Upgrade(void)
+{
+    if (!Can_Upgrade())
+        return false;
+
+    int cost = Upgrade_Cost();
+    if (House->Available_Money() < cost)
+        return false;
+
+    House->Spend_Money(cost);
+    UpgradeLevel++;
+    Strength = min(Max_Strength(), Strength + Class->MaxStrength / 4);
+    Mark(MARK_CHANGE_REDRAW);
+    return true;
 }
 
 /***********************************************************************************************
@@ -5489,10 +5536,10 @@ void BuildingClass::Read_INI(CCINIClass& ini)
 
                     if (b->Unlimbo(Cell_Coord(cell), facing)) {
                         strength = min(strength, 0x100);
-                        strength = (int)b->Class->MaxStrength * fixed(strength, 256); // Cast to (int). ST - 5/8/2019
+                        strength = b->Max_Strength() * fixed(strength, 256);
                         b->Strength = strength;
-                        if (b->Strength > b->Class->MaxStrength - 3)
-                            b->Strength = b->Class->MaxStrength;
+                        if (b->Strength > b->Max_Strength() - 3)
+                            b->Strength = b->Max_Strength();
                         b->IsALemon = false;
                     } else {
 
@@ -5870,8 +5917,8 @@ void BuildingClass::Repair_AI(void)
             House->Spend_Money(cost);
             Strength += step;
 
-            if (Strength >= Class->MaxStrength) {
-                Strength = Class->MaxStrength;
+            if (Strength >= Max_Strength()) {
+                Strength = Max_Strength();
                 IsRepairing = false;
             }
         } else {

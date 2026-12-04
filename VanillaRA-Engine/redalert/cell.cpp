@@ -1820,6 +1820,7 @@ int CellClass::Reduce_Wall(int damage)
                     }
                     return (true);
                 }
+                Redraw_Objects();
             }
         }
     }
@@ -2689,7 +2690,8 @@ bool CellClass::Goodie_Check(FootClass* object)
                 ObjectClass* obj = Logic[index];
 
                 if (obj && object->Is_Techno() && object->House->Class->House == obj->Owner()) {
-                    obj->Strength = obj->Class_Of().MaxStrength;
+                    obj->Strength =
+                        obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
                 }
             }
             break;

@@ -706,6 +706,24 @@ static InfantryTypeClass const General(INFANTRY_GENERAL, // Infantry type number
                                        0  // pointer to override remap table
 );
 
+static InfantryTypeClass const Jedi(INFANTRY_JEDI,
+                                    TXT_GENERAL,
+                                    "JEDI",
+                                    0x0035,
+                                    0x0010,
+                                    false,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    PIP_ENGINEER,
+                                    GeneralDoControls,
+                                    GeneralDoControls,
+                                    2,
+                                    2,
+                                    0);
+
 // Civilians
 static InfantryTypeClass const C1(INFANTRY_C1,  // Infantry type number.
                                   TXT_C1,       // Translate name number for infantry type.
@@ -1172,6 +1190,7 @@ void InfantryTypeClass::Init_Heap(void)
     new InfantryTypeClass(ShockTrooper);
     new InfantryTypeClass(Mechanic);
 #endif
+    new InfantryTypeClass(Jedi);
 }
 
 /***********************************************************************************************

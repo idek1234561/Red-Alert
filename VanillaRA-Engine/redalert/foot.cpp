@@ -606,8 +606,11 @@ int FootClass::Mission_Guard(void)
         }
     }
 
-    if (!Target_Something_Nearby(THREAT_RANGE)) {
+    bool has_target = Target_Something_Nearby(THREAT_RANGE);
+    if (!has_target) {
         Random_Animate();
+    } else if (Techno_Type_Class()->IsMelee) {
+        Approach_Target();
     }
 
     int dtime = MissionControl[Mission].Normal_Delay();
@@ -884,6 +887,11 @@ void FootClass::Approach_Target(void)
     */
     if (Target_Legal(TarCom)) {
         int primary = What_Weapon_Should_I_Use(TarCom);
+        bool is_melee = Techno_Type_Class()->IsMelee;
+        bool needs_approach = !Target_Legal(NavCom);
+        if (is_melee && !needs_approach && NavCom != TarCom) {
+            needs_approach = ::Distance(::As_Coord(NavCom), ::As_Coord(TarCom)) > Weapon_Range(primary);
+        }
 
         /*
         **	If the target is too far away then head toward it.
@@ -891,7 +899,7 @@ void FootClass::Approach_Target(void)
         int maxrange = Weapon_Range(primary);
         //		int maxrange = max(Weapon_Range(0), Weapon_Range(1));
 
-        if (!Target_Legal(NavCom) && (!In_Range(TarCom, primary) || !IsLocked)) {
+        if (needs_approach && (!In_Range(TarCom, primary) || !IsLocked)) {
             //		if (!Target_Legal(NavCom) && (Distance(TarCom) > maxrange || !IsLocked)) {
 
             /*
@@ -908,7 +916,9 @@ void FootClass::Approach_Target(void)
             ** Adjust the max range of an infantry unit for where he is standing
             ** in the room.
             */
-            maxrange -= 0x00B7;
+            if (!is_melee) {
+                maxrange -= 0x00B7;
+            }
 #ifdef OBSOLETE
             if (What_Am_I() == RTTI_INFANTRY) {
                 maxrange -= 0x0111;
@@ -937,9 +947,11 @@ void FootClass::Approach_Target(void)
 
                 for (int index = 0; index < (sizeof(_angles) / sizeof(_angles[0])); index++) {
                     trycoord = Coord_Move(tcoord, (DirType)(dir + _angles[index]), range);
+                    trycell = Coord_Cell(trycoord);
 
-                    if (::Distance(trycoord, tcoord) < range) {
-                        trycell = Coord_Cell(trycoord);
+                    bool within_range = is_melee ? ::Distance(Cell_Coord(trycell), tcoord) <= maxrange
+                                                 : ::Distance(trycoord, tcoord) < range;
+                    if (within_range) {
                         if (Map.In_Radar(trycell)
                             && Map[trycell].Is_Clear_To_Move(Techno_Type_Class()->Speed,
                                                              false,
@@ -963,7 +975,7 @@ void FootClass::Approach_Target(void)
             **	Infantry always head towards the target since they can enter a cell
             **	in range, but still not be able to hit the target if the spot is out of range.
             */
-            if (What_Am_I() == RTTI_INFANTRY) {
+            if (What_Am_I() == RTTI_INFANTRY && !is_melee) {
                 Assign_Destination(TarCom);
             } else if (found) {
                 Assign_Destination(::As_Target(trycell));
@@ -1484,7 +1496,7 @@ void FootClass::Per_Cell_Process(PCPType why)
             }
 
             if ((Mission == MISSION_RESCUE || Mission == MISSION_GUARD_AREA || Mission == MISSION_ATTACK
-                 || Mission == MISSION_HUNT)
+                 || Mission == MISSION_HUNT || (Mission == MISSION_GUARD && Techno_Type_Class()->IsMelee))
                 && inrange) {
                 Assign_Destination(TARGET_NONE);
                 Path[0] = FACING_NONE;

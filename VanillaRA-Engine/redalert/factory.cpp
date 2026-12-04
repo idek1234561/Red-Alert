@@ -75,7 +75,9 @@ FactoryClass::FactoryClass(void)
     , IsBlocked(false)
     , Balance(0)
     , OriginalBalance(0)
+    , QueueCount(0)
     , Object(0)
+    , CompletedCount(0)
     , SpecialItem(SPC_NONE)
     , House(0)
 {
@@ -103,6 +105,14 @@ FactoryClass::~FactoryClass(void)
     if (GameActive) {
         Abandon();
     }
+    for (int index = 0; index < CompletedCount; index++) {
+        TechnoClass* completed = CompletedObjects[index];
+        if (completed != NULL) {
+            completed->House->Refund_Money(completed->PurchasePrice);
+            delete completed;
+        }
+    }
+    CompletedCount = 0;
 }
 
 /***********************************************************************************************
@@ -195,9 +205,13 @@ void FactoryClass::AI(void)
 {
     assert(Factories.ID(this) == ID);
 
+    if (Object == NULL && SpecialItem == SPC_NONE && Has_Queued()) {
+        Start_Next();
+    }
+
     if (!IsSuspended && (Object != NULL || SpecialItem)) {
         for (int index = 0; index < 1; index++) {
-            if (!Has_Completed() && Graphic_Logic()) {
+            if (Object != NULL && Fetch_Stage() != STEP_COUNT && Graphic_Logic()) {
                 IsDifferent = true;
 
                 int cost = Cost_Per_Tick();
@@ -228,6 +242,17 @@ void FactoryClass::AI(void)
                 }
             }
         }
+    }
+
+    if (Object != NULL && Object->What_Am_I() == RTTI_BUILDING && CompletedCount < MAX_QUEUE_ITEMS && Has_Queued()
+        && Fetch_Stage() == STEP_COUNT) {
+        CompletedObjects[CompletedCount++] = Object;
+        Object = NULL;
+        Set_Stage(0);
+        Set_Rate(0);
+        IsSuspended = true;
+        IsDifferent = true;
+        Start_Next();
     }
 }
 
@@ -348,6 +373,87 @@ bool FactoryClass::Set(TechnoTypeClass const& object, HouseClass& house)
     return (Object != NULL);
 }
 
+bool FactoryClass::Queue(RTTIType type, int id)
+{
+    if (QueueCount >= MAX_QUEUE_ITEMS || Queued_Count(type, id) >= MAX_QUEUED_PER_TYPE)
+        return false;
+
+    int total = Queued_Count(type, id);
+    if (Current_Matches(type, id))
+        total++;
+    if (total >= MAX_QUEUED_PER_TYPE)
+        return false;
+
+    QueueTypes[QueueCount] = type;
+    QueueIDs[QueueCount] = id;
+    QueueCount++;
+    IsDifferent = true;
+    return true;
+}
+
+bool FactoryClass::Remove_Queued(RTTIType type, int id)
+{
+    for (int index = 0; index < QueueCount; index++) {
+        if (QueueTypes[index] == type && QueueIDs[index] == id) {
+            for (int move = index; move + 1 < QueueCount; move++) {
+                QueueTypes[move] = QueueTypes[move + 1];
+                QueueIDs[move] = QueueIDs[move + 1];
+            }
+            QueueCount--;
+            IsDifferent = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+int FactoryClass::Queued_Count(RTTIType type, int id) const
+{
+    int count = 0;
+    for (int index = 0; index < QueueCount; index++) {
+        if (QueueTypes[index] == type && QueueIDs[index] == id)
+            count++;
+    }
+    return count;
+}
+
+bool FactoryClass::Current_Matches(RTTIType type, int id) const
+{
+    return Object != NULL && Object->Techno_Type_Class()->What_Am_I() == type
+        && Object->Techno_Type_Class()->ID == id;
+}
+
+RTTIType FactoryClass::Queued_Type(void) const
+{
+    return QueueCount > 0 ? QueueTypes[0] : RTTI_NONE;
+}
+
+int FactoryClass::Queued_ID(void) const
+{
+    return QueueCount > 0 ? QueueIDs[0] : -1;
+}
+
+bool FactoryClass::Start_Next(void)
+{
+    assert(Factories.ID(this) == ID);
+
+    if (Object != NULL || SpecialItem != SPC_NONE || QueueCount == 0 || House == NULL)
+        return false;
+
+    TechnoTypeClass const* type = Fetch_Techno_Type(QueueTypes[0], QueueIDs[0]);
+    if (type == NULL || !Set(*type, *House))
+        return false;
+
+    for (int index = 0; index + 1 < QueueCount; index++) {
+        QueueTypes[index] = QueueTypes[index + 1];
+        QueueIDs[index] = QueueIDs[index + 1];
+    }
+    QueueCount--;
+    IsDifferent = true;
+    Start();
+    return true;
+}
+
 /***********************************************************************************************
  * FactoryClass::Set -- Fills a factory with an already completed object.                      *
  *                                                                                             *
@@ -428,7 +534,7 @@ bool FactoryClass::Start(void)
 {
     assert(Factories.ID(this) == ID);
 
-    if ((Object || SpecialItem) && IsSuspended && !Has_Completed()) {
+    if ((Object || SpecialItem) && IsSuspended && Fetch_Stage() != STEP_COUNT) {
         if (House->IsHuman || House->Available_Money() >= Cost_Per_Tick()) {
             int time;
 
@@ -545,6 +651,10 @@ bool FactoryClass::Has_Completed(void)
 {
     assert(Factories.ID(this) == ID);
 
+    if (CompletedCount > 0) {
+        return (true);
+    }
+
     if (Object && Fetch_Stage() == STEP_COUNT) {
         return (true);
     }
@@ -572,7 +682,31 @@ TechnoClass* FactoryClass::Get_Object(void) const
 {
     assert(Factories.ID(this) == ID);
 
+    if (CompletedCount > 0) {
+        return (CompletedObjects[0]);
+    }
+
     return (Object);
+}
+
+bool FactoryClass::Abandon_Completed(void)
+{
+    assert(Factories.ID(this) == ID);
+
+    if (CompletedCount <= 0)
+        return false;
+
+    TechnoClass* completed = CompletedObjects[0];
+    for (int index = 0; index + 1 < CompletedCount; index++) {
+        CompletedObjects[index] = CompletedObjects[index + 1];
+    }
+    CompletedObjects[--CompletedCount] = NULL;
+    if (completed != NULL) {
+        completed->House->Refund_Money(completed->PurchasePrice);
+        delete completed;
+    }
+    IsDifferent = true;
+    return true;
 }
 
 /***************************************************************************
@@ -640,6 +774,15 @@ int FactoryClass::Cost_Per_Tick(void)
 bool FactoryClass::Completed(void)
 {
     assert(Factories.ID(this) == ID);
+
+    if (CompletedCount > 0) {
+        for (int index = 0; index + 1 < CompletedCount; index++) {
+            CompletedObjects[index] = CompletedObjects[index + 1];
+        }
+        CompletedObjects[--CompletedCount] = NULL;
+        IsDifferent = true;
+        return (true);
+    }
 
     if (Object && Fetch_Stage() == STEP_COUNT) {
         Object = NULL;

@@ -1569,7 +1569,9 @@ bool SidebarClass::StripClass::AI(KeyNumType& input, int, int)
                                 break;
 
                             case RTTI_BUILDING:
-                                Speak(VOX_CONSTRUCTION);
+                                if (factory->Get_Production_Object() == NULL) {
+                                    Speak(VOX_CONSTRUCTION);
+                                }
                                 break;
 
                             case RTTI_INFANTRY:
@@ -1690,7 +1692,17 @@ void SidebarClass::StripClass::Draw_It(bool complete)
                         **	If there is already a factory producing this kind of object, then all
                         **	objects of this type are displays in a disabled state.
                         */
-                        bool isbusy = (PlayerPtr->Fetch_Factory(Buildables[index].BuildableType) != NULL);
+                        FactoryClass* busy_factory = PlayerPtr->Fetch_Factory(Buildables[index].BuildableType);
+                        bool isbusy = false;
+                        if (busy_factory != NULL) {
+                            int queued = busy_factory->Queued_Count(Buildables[index].BuildableType,
+                                                                    Buildables[index].BuildableID);
+                            if (busy_factory->Current_Matches(Buildables[index].BuildableType,
+                                                              Buildables[index].BuildableID)) {
+                                queued++;
+                            }
+                            isbusy = queued >= FactoryClass::MAX_QUEUED_PER_TYPE;
+                        }
                         if (!isbusy
                             && PlayerPtr->Is_Hack_Prevented(Buildables[index].BuildableType,
                                                             Buildables[index].BuildableID)) {
@@ -1713,14 +1725,30 @@ void SidebarClass::StripClass::Draw_It(bool complete)
                             stage = factory->Completion();
                             darken = false;
                         } else {
-                            production = false;
-                            //							darken      = IsBuilding;
+                            TechnoClass* pending = busy_factory ? busy_factory->Get_Object() : NULL;
+                            TechnoClass* current =
+                                busy_factory ? busy_factory->Get_Production_Object() : NULL;
+                            if (pending != NULL && pending != current
+                                && busy_factory->Current_Matches(Buildables[index].BuildableType,
+                                                                 Buildables[index].BuildableID)) {
+                                factory = busy_factory;
+                                production = true;
+                                completed = false;
+                                stage = busy_factory->Completion();
+                                if (stage >= FactoryClass::STEP_COUNT) {
+                                    stage = FactoryClass::STEP_COUNT - 1;
+                                }
+                                darken = false;
+                            } else {
+                                production = false;
+                                //							darken      = IsBuilding;
 
-                            /*
-                            **	Darken the imagery if a factory of a matching type is
-                            **	already busy.
-                            */
-                            darken = isbusy;
+                                /*
+                                **	Darken the imagery if a factory of a matching type is
+                                **	already busy.
+                                */
+                                darken = isbusy;
+                            }
                         }
                     } else {
                         darken = PlayerPtr->Is_Hack_Prevented(Buildables[index].BuildableType,
@@ -1831,6 +1859,23 @@ void SidebarClass::StripClass::Draw_It(bool complete)
                                       WINDOW_SIDEBAR,
                                       SHAPE_CENTER);
                     }
+                }
+            }
+
+            if (index < BuildableCount && Buildables[index].BuildableType != RTTI_SPECIAL) {
+                FactoryClass* queue_factory = PlayerPtr->Fetch_Factory(Buildables[index].BuildableType);
+                int queued = queue_factory
+                                 ? queue_factory->Queued_Count(Buildables[index].BuildableType,
+                                                               Buildables[index].BuildableID)
+                                 : 0;
+                if (queued > 0) {
+                    Fancy_Text_Print("%d",
+                                     x + (LEFT_EDGE_OFFSET + 26) * RESFACTOR,
+                                     y + 15 * RESFACTOR,
+                                     &ColorRemaps[PCOLOR_RED],
+                                     TBLACK,
+                                     TPF_6PT_GRAD | TPF_DROPSHADOW,
+                                     queued);
                 }
             }
         }
@@ -2073,13 +2118,12 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType& ke
             */
             if (flags & RIGHTPRESS) {
 
-                /*
-                **	If production is in progress, put it on hold. If production is already
-                **	on hold, then abandon it. Money will be refunded, the factory
-                **	manager deleted, and the object under construction is returned to
-                **	the free pool.
-                */
-                if (factory != NULL) {
+                if (factory != NULL && factory->Queued_Count(otype, oid) > 0) {
+                    Speak(VOX_CANCELED);
+                    OutList.Add(EventClass(EventClass::SUSPEND, otype, oid));
+                    Map.Column[0].IsToRedraw = true;
+                    Map.Column[1].IsToRedraw = true;
+                } else if (factory != NULL && fnumber != -1) {
 
                     /*
                     **	Cancels placement mode if the sidebar factory is abandoned or
@@ -2106,25 +2150,15 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType& ke
 
             if (flags & LEFTPRESS) {
 
-                /*
-                **	If there is already a factory attached to this strip but the player didn't click
-                **	on the icon that has the attached factory, then say that the factory is busy and
-                **	ignore the click.
-                */
-                if (fnumber == -1 && factory != NULL) {
-                    Speak(VOX_NO_FACTORY);
-                    ControlClass::Action(flags, key);
-                    return (true);
-                }
-
                 if (factory != NULL) {
 
-                    /*
-                    **	If this object is currently being built, then give a scold sound and text and then
-                    **	bail.
-                    */
-                    if (factory->Is_Building()) {
-                        Speak(VOX_NO_FACTORY);
+                    if (fnumber == -1 || (!factory->Has_Completed() && factory->Is_Building())) {
+                        if (otype == RTTI_INFANTRYTYPE) {
+                            Speak(VOX_TRAINING);
+                        } else {
+                            Speak(VOX_BUILDING);
+                        }
+                        OutList.Add(EventClass(EventClass::PRODUCE, otype, oid));
                     } else {
 
                         /*
@@ -2263,6 +2297,11 @@ bool SidebarClass::StripClass::Factory_Link(int factory, RTTIType type, int id)
 {
     for (int index = 0; index < BuildableCount; index++) {
         if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
+            for (int previous = 0; previous < BuildableCount; previous++) {
+                if (previous != index && Buildables[previous].Factory == factory) {
+                    Buildables[previous].Factory = -1;
+                }
+            }
             Buildables[index].Factory = factory;
             IsBuilding = true;
             /*

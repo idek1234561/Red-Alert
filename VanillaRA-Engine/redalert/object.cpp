@@ -1650,7 +1650,8 @@ ResultType ObjectClass::Take_Damage(int& damage, int distance, WarheadType warhe
     int oldstrength = Strength;
 
     if (oldstrength && damage != 0 && (forced || !Class_Of().IsImmune)) {
-        int maxstrength = Class_Of().MaxStrength;
+        int maxstrength = What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)this)->Max_Strength()
+                                                       : Class_Of().MaxStrength;
 
         /*
         **	Modify damage based on the warhead type and the armor of the object. This results
@@ -2101,7 +2102,9 @@ BuildingClass* ObjectClass::Who_Can_Build_Me(bool intheory, bool legal) const
 };
 fixed ObjectClass::Health_Ratio(void) const
 {
-    return (fixed(Strength, Class_Of().MaxStrength));
+    int max_strength = What_Am_I() == RTTI_BUILDING ? ((BuildingClass const*)this)->Max_Strength()
+                                                   : Class_Of().MaxStrength;
+    return (fixed(Strength, max_strength));
 };
 int ObjectClass::Full_Name(void) const
 {

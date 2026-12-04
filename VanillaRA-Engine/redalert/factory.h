@@ -40,6 +40,12 @@
 class FactoryClass : private StageClass
 {
 public:
+    enum
+    {
+        MAX_QUEUE_ITEMS = 375,
+        MAX_QUEUED_PER_TYPE = 5
+    };
+
     RTTIType RTTI;
     int ID;
 
@@ -77,6 +83,22 @@ public:
     };
     bool Set(TechnoTypeClass const& object, HouseClass& house);
     bool Set(int const& type, HouseClass& house);
+    bool Queue(RTTIType type, int id);
+    bool Remove_Queued(RTTIType type, int id);
+    bool Abandon_Completed(void);
+    int Queued_Count(RTTIType type, int id) const;
+    bool Current_Matches(RTTIType type, int id) const;
+    TechnoClass* Get_Production_Object(void) const
+    {
+        return (Object);
+    };
+    bool Has_Queued(void) const
+    {
+        return QueueCount > 0;
+    }
+    RTTIType Queued_Type(void) const;
+    int Queued_ID(void) const;
+    bool Start_Next(void);
     bool Start(void);
     bool Suspend(void);
     int Completion(void);
@@ -154,12 +176,18 @@ private:
     int Balance;
     int OriginalBalance;
 
+    RTTIType QueueTypes[MAX_QUEUE_ITEMS];
+    int QueueIDs[MAX_QUEUE_ITEMS];
+    int QueueCount;
+
     /*
     **	This is the object that is being produced. It is held in a state of limbo while
     **	undergoing production. Since the object is created at the time production is
     **	started, it is always available when production completes.
     */
     TechnoClass* Object;
+    TechnoClass* CompletedObjects[MAX_QUEUE_ITEMS];
+    int CompletedCount;
 
     /*
     **	If the factory is not producing an object and is instead producing

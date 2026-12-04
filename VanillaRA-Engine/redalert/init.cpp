@@ -2271,6 +2271,13 @@ static void Init_Bootstrap_Mixfiles(void)
         bool ok = MFCD::Cache("EXPAND2.MIX");
         assert(ok);
     }
+
+    CCFileClass file3("EXPAND3.MIX");
+    if (file3.Is_Available()) {
+        new MFCD("EXPAND3.MIX", &FastKey);
+        bool ok = MFCD::Cache("EXPAND3.MIX");
+        assert(ok);
+    }
 #endif
 
 #ifdef FIXIT_CSII //	Ok. ajw

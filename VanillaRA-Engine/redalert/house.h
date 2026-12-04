@@ -423,6 +423,7 @@ public:
     unsigned CurUnits;
     unsigned CurBuildings;
     unsigned CurInfantry;
+    int JediQuantity;
     unsigned CurVessels;
     unsigned CurAircraft;
 
@@ -698,8 +699,8 @@ public:
     ZoneType Which_Zone(CELL cell) const;
     CELL Find_Cell_In_Zone(TechnoClass const* techno, ZoneType zone) const;
     ProdFailType Begin_Production(RTTIType type, int id);
-    ProdFailType Suspend_Production(RTTIType type);
-    ProdFailType Abandon_Production(RTTIType type);
+    ProdFailType Suspend_Production(RTTIType type, int id);
+    ProdFailType Abandon_Production(RTTIType type, bool placement_complete = false);
     bool Place_Object(RTTIType type, CELL cell);
     bool Manual_Place(BuildingClass* builder, BuildingClass* object);
     void Special_Weapon_AI(SpecialWeaponType id);
@@ -999,6 +1000,8 @@ public:
     }
     int QuantityI(int index) const
     {
+        if (index == INFANTRY_JEDI)
+            return (JediQuantity);
         if (index >= INFANTRY_RA_COUNT)
             index -= INFANTRY_RA_COUNT;
         return (IQuantity[index]);

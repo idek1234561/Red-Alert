@@ -93,6 +93,106 @@ BulletClass::BulletClass(BulletType id,
     Height = FLIGHT_LEVEL;
 }
 
+bool BulletClass::Try_Deflect(COORDINATE start, COORDINATE end)
+{
+    if (Payback == NULL || !Payback->House || Class->IsArcing || Class->IsDropping) {
+        return (false);
+    }
+
+    switch (Class->Type) {
+    case BULLET_INVISIBLE:
+    case BULLET_ACK:
+    case BULLET_HEAT_SEEKER:
+    case BULLET_LASER_GUIDED:
+    case BULLET_AAMISSILE:
+    case BULLET_PILLBOX_SHOT:
+        break;
+
+    default:
+        return (false);
+    }
+
+    switch (Warhead) {
+    case WARHEAD_SA:
+    case WARHEAD_AP:
+    case WARHEAD_HOLLOW_POINT:
+        break;
+
+    default:
+        return (false);
+    }
+
+    int start_x = Coord_X(start);
+    int start_y = Coord_Y(start);
+    long long delta_x = (long long)Coord_X(end) - start_x;
+    long long delta_y = (long long)Coord_Y(end) - start_y;
+    long long length_squared = delta_x * delta_x + delta_y * delta_y;
+    long long best_progress = 0;
+    long long best_x = 0;
+    long long best_y = 0;
+    InfantryClass* deflector = NULL;
+    const int radius = CELL_LEPTON_W / 2;
+    const long long radius_squared = (long long)radius * radius;
+
+    for (int index = 0; index < Infantry.Count(); index++) {
+        InfantryClass* infantry = Infantry.Ptr(index);
+        if (infantry == NULL || !infantry->IsActive || infantry->IsInLimbo || infantry->Strength == 0
+            || infantry->Height != 0 || !infantry->Techno_Type_Class()->IsMelee || !infantry->House
+            || Payback->House->Is_Ally(infantry->House)) {
+            continue;
+        }
+
+        COORDINATE center = infantry->Center_Coord();
+        long long relative_x = (long long)Coord_X(center) - start_x;
+        long long relative_y = (long long)Coord_Y(center) - start_y;
+        long long progress = 0;
+        if (length_squared != 0) {
+            progress = relative_x * delta_x + relative_y * delta_y;
+            if (progress < 0) {
+                progress = 0;
+            } else if (progress > length_squared) {
+                progress = length_squared;
+            }
+        }
+
+        long long closest_x = start_x;
+        long long closest_y = start_y;
+        if (length_squared != 0) {
+            closest_x += delta_x * progress / length_squared;
+            closest_y += delta_y * progress / length_squared;
+        }
+
+        long long offset_x = (long long)Coord_X(center) - closest_x;
+        long long offset_y = (long long)Coord_Y(center) - closest_y;
+        long long distance_squared = offset_x * offset_x + offset_y * offset_y;
+        if (distance_squared <= radius_squared && (deflector == NULL || progress < best_progress)) {
+            deflector = infantry;
+            best_progress = progress;
+            best_x = closest_x;
+            best_y = closest_y;
+        }
+    }
+
+    if (deflector == NULL) {
+        return (false);
+    }
+
+    TARGET shooter = Payback->As_Target();
+    if (!Target_Legal(shooter)) {
+        return (false);
+    }
+
+    Coord = XY_Coord((LEPTON)best_x, (LEPTON)best_y);
+    Payback = deflector;
+    TarCom = shooter;
+    COORDINATE target_coord = ::As_Coord(TarCom);
+    PrimaryFacing.Set(::Direction(Coord, target_coord));
+    int range = (MaxSpeed > 0) ? (::Distance(target_coord, Coord) / MaxSpeed) + 4 : 0xFF;
+    Arm_Fuse(Coord, target_coord, range, Class->Arming);
+    new AnimClass(ANIM_TWINKLE1, Coord);
+    return (true);
+}
+
 /***********************************************************************************************
  * BulletClass::~BulletClass -- Destructor for bullet objects.                                 *
  *                                                                                             *
@@ -353,6 +453,7 @@ void BulletClass::AI(void)
     assert(IsActive);
 
     COORDINATE coord;
+    COORDINATE old_coord;
 
     ObjectClass::AI();
 
@@ -381,6 +482,7 @@ void BulletClass::AI(void)
     **	and direction.
     */
     coord = Coord;
+    old_coord = coord;
     if (Class->IsFlameEquipped) {
         if (IsToAnimate) {
             if (stricmp(Class->GraphicName, "FB1") == 0) {
@@ -484,6 +586,9 @@ void BulletClass::AI(void)
         */
         if (!forced) {
             forced = Is_Forced_To_Explode(Coord);
+        }
+        if (!forced) {
+            Try_Deflect(old_coord, Coord);
         }
 
         /*
@@ -786,6 +891,10 @@ bool BulletClass::Unlimbo(COORDINATE coord, DirType dir)
         **	location and dispense with the actual flight.
         */
         if (MaxSpeed == MPH_LIGHT_SPEED && Class->IsInvisible) {
+            if (Try_Deflect(coord, tcoord)) {
+                tcoord = ::As_Coord(TarCom);
+                dir = ::Direction(Coord, tcoord);
+            }
             Coord = tcoord;
         }
 
@@ -957,9 +1066,18 @@ bool BulletClass::Is_Forced_To_Explode(COORDINATE& coord) const
     /*
     **	Check for impact on a wall or other high obstacle.
     */
-    if (!Class->IsHigh && cellptr->Overlay != OVERLAY_NONE && OverlayTypeClass::As_Reference(cellptr->Overlay).IsHigh) {
-        coord = Cell_Coord(Coord_Cell(coord));
-        return (true);
+    if (cellptr->Overlay != OVERLAY_NONE) {
+        OverlayTypeClass const& overlay = OverlayTypeClass::As_Reference(cellptr->Overlay);
+        bool blocked_by_wall =
+            overlay.IsWall
+            && (!Payback || !Payback->House || !Payback->House->Class
+                || cellptr->Owner != Payback->House->Class->House);
+        bool blocked_by_obstacle = !Class->IsHigh && overlay.IsHigh && !overlay.IsWall;
+
+        if (blocked_by_obstacle || blocked_by_wall) {
+            coord = Cell_Coord(Coord_Cell(coord));
+            return (true);
+        }
     }
 
     /*

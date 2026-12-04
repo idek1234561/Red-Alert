@@ -529,6 +529,11 @@ bool SidebarGlyphxClass::StripClass::Factory_Link(int factory, RTTIType type, in
 {
     for (int index = 0; index < BuildableCount; index++) {
         if (Buildables[index].BuildableType == type && Buildables[index].BuildableID == id) {
+            for (int previous = 0; previous < BuildableCount; previous++) {
+                if (previous != index && Buildables[previous].Factory == factory) {
+                    Buildables[previous].Factory = -1;
+                }
+            }
             Buildables[index].Factory = factory;
             IsBuilding = true;
 

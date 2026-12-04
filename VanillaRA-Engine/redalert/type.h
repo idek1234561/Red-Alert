@@ -441,6 +441,11 @@ public:
     unsigned IsSelfHealing : 1;
 
     /*
+    **	This object attacks directly at close range instead of launching a projectile.
+    */
+    unsigned IsMelee : 1;
+
+    /*
     **	If this object explodes violently when destroyed, then this flag will be true.
     **	The type of explosion is based on the warhead type and the damage generated
     **	corresponds to the full strength of the object.

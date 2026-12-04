@@ -3446,7 +3446,8 @@ void DLLExportClass::DLL_Draw_Intercept(int shape_number,
 
         new_object.IsSelectable = object->Class_Of().IsSelectable;
         new_object.IsSelectedMask = object->IsSelectedMask;
-        new_object.MaxStrength = object->Class_Of().MaxStrength;
+        new_object.MaxStrength =
+            object->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)object)->Max_Strength() : object->Class_Of().MaxStrength;
         new_object.Strength = object->Strength;
         new_object.CellX = (CurrentDrawCount > 0) ? root_object.CellX : Cell_X(cell);
         new_object.CellY = (CurrentDrawCount > 0) ? root_object.CellY : Cell_Y(cell);
@@ -8287,7 +8288,8 @@ void DLLExportClass::Debug_Heal_Unit(int x, int y)
     if (cellptr) {
         ObjectClass* obj = cellptr->Cell_Object();
         if (obj) {
-            obj->Strength = obj->Class_Of().MaxStrength;
+            obj->Strength =
+                obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
         } else {
             if (cellptr->Overlay != OVERLAY_NONE) {
                 OverlayTypeClass const* optr = &OverlayTypeClass::As_Reference(cellptr->Overlay);

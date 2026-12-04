@@ -604,7 +604,7 @@ void EventClass::Execute(void)
     **	object type, the factory can be inferred.
     */
     case SUSPEND:
-        Houses.Raw_Ptr(ID)->Suspend_Production(Data.Specific.Type);
+        Houses.Raw_Ptr(ID)->Suspend_Production(Data.Specific.Type, Data.Specific.ID);
         break;
 
     /*

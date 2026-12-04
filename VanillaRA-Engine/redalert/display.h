@@ -39,6 +39,8 @@
 #include "gadget.h"
 #include "layer.h"
 
+class BuildingClass;
+
 #define ICON_PIXEL_W  24
 #define ICON_PIXEL_H  24
 #define ICON_LEPTON_W 256
@@ -270,6 +272,8 @@ public:
     SpecialWeaponType IsTargettingMode;
 
 protected:
+    bool Upgrade_Button_Bounds(BuildingClass const* building, int& x, int& y, int& width, int& height) const;
+
     /*
     **	If it is currently in rubber band mode (multi unit selection), then this
     **	flag will be true. While in such a mode, normal input is preempted while
@@ -318,6 +322,7 @@ private:
     **	will be skipped since it would perform no function.
     */
     unsigned IsShadowPresent : 1;
+    CELL SelectedWallCell;
 
     /*
     **	Rubber band mode consists of stretching a box from the anchor point (specified

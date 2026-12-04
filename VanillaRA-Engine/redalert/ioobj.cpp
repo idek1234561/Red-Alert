@@ -331,6 +331,12 @@ void FactoryClass::Code_Pointers(void)
         Object = (TechnoClass*)(intptr_t)Object->As_Target();
     }
 
+    for (int index = 0; index < CompletedCount; index++) {
+        if (CompletedObjects[index]) {
+            CompletedObjects[index] = (TechnoClass*)(intptr_t)CompletedObjects[index]->As_Target();
+        }
+    }
+
     ((HouseClass*&)House) = (HouseClass*)House->Class->House;
 }
 
@@ -357,6 +363,13 @@ void FactoryClass::Decode_Pointers(void)
     if (Object) {
         Object = As_Techno(TARGET_SAFE_CAST(Object), false);
         assert(Object != NULL);
+    }
+
+    for (int index = 0; index < CompletedCount; index++) {
+        if (CompletedObjects[index]) {
+            CompletedObjects[index] = As_Techno(TARGET_SAFE_CAST(CompletedObjects[index]), false);
+            assert(CompletedObjects[index] != NULL);
+        }
     }
 
     unsigned int house_ptr_val = *((unsigned int*)&House);

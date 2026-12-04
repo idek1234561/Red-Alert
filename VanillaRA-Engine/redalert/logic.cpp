@@ -352,7 +352,9 @@ void LogicClass::AI(void)
         BEnd(BENCH_AI);
 
         if (TimeQuake && obj != NULL && obj->IsActive && !obj->IsInLimbo && obj->Strength) {
-            int damage = (int)obj->Class_Of().MaxStrength * Rule.QuakeDamagePercent;
+            int max_strength =
+                obj->What_Am_I() == RTTI_BUILDING ? ((BuildingClass*)obj)->Max_Strength() : obj->Class_Of().MaxStrength;
+            int damage = max_strength * Rule.QuakeDamagePercent;
 #ifdef FIXIT_CSII //	checked - ajw 9/28/98
             if (TimeQuakeCenter) {
                 if (::Distance(obj->As_Target(), TimeQuakeCenter) / 256 < MTankDistance) {
@@ -361,10 +363,10 @@ void LogicClass::AI(void)
                         damage = QuakeInfantryDamage;
                         break;
                     case RTTI_BUILDING:
-                        damage = QuakeBuildingDamage * (int)obj->Class_Of().MaxStrength;
+                        damage = QuakeBuildingDamage * max_strength;
                         break;
                     default:
-                        damage = QuakeUnitDamage * (int)obj->Class_Of().MaxStrength;
+                        damage = QuakeUnitDamage * max_strength;
                         break;
                     }
                     if (damage) {
